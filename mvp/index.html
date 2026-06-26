@@ -1,0 +1,2005 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>投资记账 MVP</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f5f6f2;
+      --surface: #ffffff;
+      --surface-2: #f0f4f1;
+      --ink: #1f2826;
+      --muted: #66716d;
+      --line: #d9dfda;
+      --teal: #0f8a7a;
+      --teal-dark: #09695d;
+      --gold: #b48a21;
+      --red: #c65f4a;
+      --blue: #3d76b9;
+      --shadow: 0 16px 38px rgba(42, 54, 49, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-width: 320px;
+      background:
+        linear-gradient(180deg, rgba(15, 138, 122, 0.07), transparent 320px),
+        var(--bg);
+      color: var(--ink);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    button,
+    input,
+    select {
+      font: inherit;
+    }
+
+    button {
+      border: 0;
+      cursor: pointer;
+    }
+
+    .app {
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+    }
+
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      padding: 20px 18px;
+      background: #ffffff;
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 44px;
+    }
+
+    .brand-mark {
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      background: var(--teal);
+      color: #fff;
+      font-weight: 800;
+    }
+
+    .brand strong {
+      display: block;
+      font-size: 17px;
+      letter-spacing: 0;
+    }
+
+    .brand span {
+      display: block;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .nav {
+      display: grid;
+      gap: 6px;
+    }
+
+    .nav button {
+      width: 100%;
+      min-height: 40px;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      text-align: left;
+    }
+
+    .nav button.active,
+    .nav button:hover {
+      background: var(--surface-2);
+      color: var(--ink);
+    }
+
+    .nav .count {
+      min-width: 24px;
+      height: 22px;
+      border-radius: 999px;
+      display: inline-grid;
+      place-items: center;
+      background: rgba(15, 138, 122, 0.12);
+      color: var(--teal-dark);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .sidebar-block {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px;
+      background: #fbfcfa;
+    }
+
+    .sidebar-block h3,
+    .panel h3,
+    .section-title h2 {
+      margin: 0;
+      letter-spacing: 0;
+    }
+
+    .sidebar-block h3 {
+      font-size: 13px;
+      margin-bottom: 8px;
+    }
+
+    .mini-list {
+      display: grid;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .mini-row,
+    .task-row,
+    .holding-row,
+    .ranking-row,
+    .metric-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      margin-right: 7px;
+      background: var(--teal);
+      flex: 0 0 auto;
+    }
+
+    .dot.gold {
+      background: var(--gold);
+    }
+
+    .dot.red {
+      background: var(--red);
+    }
+
+    .main {
+      min-width: 0;
+      padding: 22px 28px 36px;
+    }
+
+    .topbar {
+      min-height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    .topbar h1 {
+      margin: 0;
+      font-size: 24px;
+      line-height: 1.2;
+      letter-spacing: 0;
+    }
+
+    .topbar p {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .btn {
+      min-height: 38px;
+      border-radius: 8px;
+      padding: 0 13px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--ink);
+      background: #fff;
+      border: 1px solid var(--line);
+      white-space: nowrap;
+    }
+
+    .btn.primary {
+      color: #fff;
+      background: var(--teal);
+      border-color: var(--teal);
+    }
+
+    .btn:hover {
+      border-color: var(--teal);
+    }
+
+    .tooltip-target {
+      position: relative;
+    }
+
+    .tooltip-target::after {
+      content: attr(data-tooltip);
+      position: absolute;
+      z-index: 20;
+      left: 50%;
+      bottom: calc(100% + 10px);
+      transform: translateX(-50%);
+      width: min(320px, 78vw);
+      padding: 9px 10px;
+      border-radius: 8px;
+      background: #1f2826;
+      color: #fff;
+      box-shadow: 0 12px 28px rgba(31, 40, 38, 0.18);
+      font-size: 12px;
+      line-height: 1.45;
+      white-space: normal;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 120ms ease, visibility 120ms ease;
+    }
+
+    .tooltip-target::before {
+      content: "";
+      position: absolute;
+      z-index: 21;
+      left: 50%;
+      bottom: calc(100% + 4px);
+      transform: translateX(-50%);
+      border: 6px solid transparent;
+      border-top: 0;
+      border-bottom-color: #1f2826;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 120ms ease, visibility 120ms ease;
+    }
+
+    .tooltip-target:hover::after,
+    .tooltip-target:focus-visible::after,
+    .tooltip-target:hover::before,
+    .tooltip-target:focus-visible::before {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    .rich-tooltip-target {
+      position: relative;
+      outline: none;
+    }
+
+    .rich-tooltip {
+      position: absolute;
+      z-index: 30;
+      left: 50%;
+      bottom: calc(100% + 12px);
+      transform: translateX(-50%);
+      width: min(420px, 82vw);
+      padding: 12px;
+      border-radius: 8px;
+      background: #1f2826;
+      color: #eef7f2;
+      box-shadow: 0 18px 44px rgba(31, 40, 38, 0.24);
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 140ms ease, visibility 140ms ease;
+    }
+
+    .rich-tooltip-target:hover .rich-tooltip,
+    .rich-tooltip-target:focus-visible .rich-tooltip {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    .rich-tooltip h4 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      color: #fff;
+    }
+
+    .rich-tooltip p {
+      margin: 8px 0 0;
+      color: #c8d8d2;
+      font-size: 12px;
+    }
+
+    .baseline-card {
+      min-height: 132px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px;
+      background: #fff;
+      display: grid;
+      gap: 8px;
+    }
+
+    .baseline-card strong {
+      font-size: 22px;
+      line-height: 1.1;
+    }
+
+    .baseline-meta {
+      color: var(--muted);
+      font-size: 12px;
+      display: grid;
+      gap: 4px;
+    }
+
+    .kline {
+      height: 92px;
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      align-items: center;
+      gap: 8px;
+      padding: 8px 4px;
+      border-left: 1px solid rgba(255, 255, 255, 0.22);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.22);
+    }
+
+    .candle {
+      position: relative;
+      width: 12px;
+      height: var(--body);
+      align-self: end;
+      justify-self: center;
+      border-radius: 2px;
+      background: var(--color);
+      margin-bottom: var(--offset);
+    }
+
+    .candle::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: calc(var(--wick) * -1);
+      transform: translateX(-50%);
+      width: 2px;
+      height: calc(var(--body) + var(--wick) * 2);
+      background: var(--color);
+    }
+
+    .source-line {
+      height: 72px;
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      align-items: end;
+      gap: 5px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .source-line span {
+      display: block;
+      min-height: 8px;
+      height: var(--h);
+      border-radius: 4px 4px 0 0;
+      background: var(--teal);
+    }
+
+    .source-line.blue span {
+      background: var(--blue);
+    }
+
+    .source-line.gold span {
+      background: var(--gold);
+    }
+
+    .status-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(160px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .status-card {
+      min-height: 92px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px;
+      background: #fff;
+      display: grid;
+      align-content: space-between;
+      box-shadow: var(--shadow);
+    }
+
+    .status-card span {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .status-card strong {
+      font-size: 17px;
+    }
+
+    .progress {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--surface-2);
+    }
+
+    .progress i {
+      display: block;
+      width: var(--value);
+      height: 100%;
+      background: var(--teal);
+    }
+
+    .grid {
+      display: grid;
+      gap: 16px;
+    }
+
+    .summary-grid {
+      grid-template-columns: repeat(4, minmax(160px, 1fr));
+    }
+
+    .workbench-grid {
+      grid-template-columns: minmax(340px, 0.82fr) minmax(420px, 1.18fr);
+      align-items: start;
+    }
+
+    .analysis-grid {
+      grid-template-columns: minmax(420px, 1.1fr) minmax(340px, 0.9fr);
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .panel-header {
+      min-height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .panel-header h3 {
+      font-size: 15px;
+    }
+
+    .panel-body {
+      padding: 16px;
+    }
+
+    .metric {
+      min-height: 132px;
+      padding: 15px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      box-shadow: var(--shadow);
+      display: grid;
+      align-content: space-between;
+    }
+
+    .metric-label {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .metric-value {
+      margin-top: 8px;
+      font-size: 25px;
+      line-height: 1.15;
+      font-weight: 800;
+      letter-spacing: 0;
+    }
+
+    .metric-row {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .positive {
+      color: var(--teal-dark);
+      font-weight: 700;
+    }
+
+    .negative {
+      color: var(--red);
+      font-weight: 700;
+    }
+
+    .warning {
+      color: var(--gold);
+      font-weight: 700;
+    }
+
+    .segmented {
+      display: flex;
+      gap: 4px;
+      padding: 4px;
+      background: var(--surface-2);
+      border-radius: 8px;
+      overflow: auto;
+    }
+
+    .segmented button {
+      min-height: 32px;
+      border-radius: 6px;
+      padding: 0 10px;
+      background: transparent;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .segmented button.active {
+      background: #fff;
+      color: var(--ink);
+      box-shadow: 0 4px 12px rgba(40, 48, 45, 0.08);
+    }
+
+    .record-form {
+      display: grid;
+      gap: 12px;
+    }
+
+    .form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    label {
+      display: grid;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    input,
+    select {
+      width: 100%;
+      min-height: 38px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 0 10px;
+      background: #fff;
+      color: var(--ink);
+      outline: none;
+    }
+
+    input:focus,
+    select:focus {
+      border-color: var(--teal);
+      box-shadow: 0 0 0 3px rgba(15, 138, 122, 0.12);
+    }
+
+    .notice {
+      border-radius: 8px;
+      background: #fff9e8;
+      border: 1px solid rgba(180, 138, 33, 0.28);
+      color: #6e5515;
+      padding: 10px 12px;
+      font-size: 12px;
+    }
+
+    .task-list,
+    .holding-list,
+    .ranking-list {
+      display: grid;
+      gap: 10px;
+    }
+
+    .task-row,
+    .holding-row,
+    .ranking-row {
+      min-height: 56px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: #fff;
+    }
+
+    .task-row strong,
+    .holding-row strong,
+    .ranking-row strong {
+      display: block;
+      font-size: 13px;
+    }
+
+    .task-row span,
+    .holding-row span,
+    .ranking-row span {
+      display: block;
+      color: var(--muted);
+      font-size: 12px;
+      margin-top: 2px;
+    }
+
+    .pill {
+      min-height: 24px;
+      border-radius: 999px;
+      padding: 3px 9px;
+      display: inline-flex;
+      align-items: center;
+      white-space: nowrap;
+      background: rgba(15, 138, 122, 0.12);
+      color: var(--teal-dark);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .pill.gold {
+      color: #725716;
+      background: rgba(180, 138, 33, 0.16);
+    }
+
+    .pill.red {
+      color: #8e3e2e;
+      background: rgba(198, 95, 74, 0.14);
+    }
+
+    .table-wrap {
+      overflow: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 760px;
+    }
+
+    th,
+    td {
+      padding: 11px 12px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      white-space: nowrap;
+    }
+
+    th {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      background: #fafbf9;
+    }
+
+    td {
+      font-size: 13px;
+    }
+
+    .chart {
+      height: 238px;
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      align-items: end;
+      gap: 9px;
+      border-left: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      padding: 14px 8px 0 14px;
+      background:
+        linear-gradient(180deg, transparent 24%, rgba(217, 223, 218, 0.55) 25%, transparent 26%),
+        linear-gradient(180deg, transparent 49%, rgba(217, 223, 218, 0.55) 50%, transparent 51%),
+        linear-gradient(180deg, transparent 74%, rgba(217, 223, 218, 0.55) 75%, transparent 76%);
+    }
+
+    .bar {
+      min-height: 24px;
+      border-radius: 6px 6px 0 0;
+      background: linear-gradient(180deg, var(--teal), #8fcfc2);
+      position: relative;
+    }
+
+    .bar.benchmark {
+      background: linear-gradient(180deg, var(--blue), #a9c4e5);
+    }
+
+    .bar::after {
+      content: attr(data-label);
+      position: absolute;
+      left: 50%;
+      bottom: -22px;
+      transform: translateX(-50%);
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .legend {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      color: var(--muted);
+      font-size: 12px;
+      margin-top: 30px;
+    }
+
+    .api-preview {
+      margin: 0;
+      padding: 14px;
+      border-radius: 8px;
+      background: #1f2826;
+      color: #dce7e2;
+      overflow: auto;
+      min-height: 186px;
+      font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .page {
+      display: none;
+    }
+
+    .page.active {
+      display: grid;
+      gap: 16px;
+    }
+
+    .section-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .section-title h2 {
+      font-size: 18px;
+    }
+
+    .muted {
+      color: var(--muted);
+    }
+
+    .spacer {
+      height: 1px;
+      background: var(--line);
+      margin: 4px 0;
+    }
+
+    @media (max-width: 1120px) {
+      .app {
+        grid-template-columns: 1fr;
+      }
+
+      .sidebar {
+        position: static;
+        height: auto;
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .nav {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
+      .status-strip,
+      .summary-grid,
+      .workbench-grid,
+      .analysis-grid {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    @media (max-width: 760px) {
+      .main {
+        padding: 18px 14px 28px;
+      }
+
+      .topbar {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .actions {
+        justify-content: flex-start;
+      }
+
+      .status-strip,
+      .summary-grid,
+      .workbench-grid,
+      .analysis-grid,
+      .form-row {
+        grid-template-columns: 1fr;
+      }
+
+      .nav {
+        grid-template-columns: 1fr 1fr;
+      }
+
+      .chart {
+        gap: 5px;
+        height: 190px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">投</div>
+        <div>
+          <strong>投资记账</strong>
+          <span>本地账本 · CNY 基准</span>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="主导航">
+        <button class="active" data-page="overview">投资总览 <span class="count">4</span></button>
+        <button data-page="onboarding">初始化导入 <span class="count">3</span></button>
+        <button data-page="record">记录明细 <span class="count">8</span></button>
+        <button data-page="analysis">收益分析 <span class="count">8</span></button>
+        <button data-page="sources">数据源 <span class="count">4</span></button>
+        <button data-page="jobs">任务中心 <span class="count">3</span></button>
+      </nav>
+
+      <div class="sidebar-block">
+        <h3>账户</h3>
+        <div class="mini-list">
+          <div class="mini-row"><span><i class="dot"></i>招商银行理财</span><strong>¥286,430</strong></div>
+          <div class="mini-row"><span><i class="dot gold"></i>天天基金</span><strong>¥415,280</strong></div>
+          <div class="mini-row"><span><i class="dot"></i>华泰证券</span><strong>¥392,110</strong></div>
+          <div class="mini-row"><span><i class="dot red"></i>美元理财</span><strong>$12,460</strong></div>
+        </div>
+      </div>
+
+      <div class="sidebar-block">
+        <h3>数据状态</h3>
+        <div class="mini-list">
+          <div class="mini-row"><span>USD/CNY</span><strong>7.1842</strong></div>
+          <div class="mini-row"><span>行情刷新</span><strong>09:35</strong></div>
+          <div class="mini-row"><span>待确认定投</span><strong>2 笔</strong></div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1>投资总览</h1>
+          <p>2026-06-18 · 含已赎回产品和美元折算收益</p>
+        </div>
+        <div class="actions">
+          <button class="btn" id="refreshButton">刷新估值</button>
+          <button class="btn">Codex 分析 API</button>
+          <button class="btn primary" id="exportButton">导出 PDF</button>
+        </div>
+      </header>
+
+      <section class="page active" id="overview">
+        <div class="status-strip">
+          <div class="status-card">
+            <span>建账进度</span>
+            <strong>78% · 24/31 个产品已确认</strong>
+            <div class="progress" aria-label="建账进度 78%"><i style="--value:78%"></i></div>
+          </div>
+          <div class="status-card">
+            <span>下一步</span>
+            <strong>确认 2 笔定投</strong>
+            <span>处理后才会进入正式账本</span>
+          </div>
+          <div class="status-card">
+            <span>数据质量 / 异常处理</span>
+            <strong class="warning">3 项待处理</strong>
+            <span>缺失成本 · Provider 超时 · fallback 汇率</span>
+          </div>
+          <div class="status-card">
+            <span>最近备份</span>
+            <strong>今天 09:00</strong>
+            <span>本地 SQLite · 已备份</span>
+          </div>
+        </div>
+
+        <div class="grid summary-grid">
+          <div class="metric">
+            <div>
+              <div class="metric-label">总资产</div>
+              <div class="metric-value">¥1,183,260</div>
+            </div>
+            <div class="metric-row"><span>较上月</span><span class="positive">+¥18,420</span></div>
+          </div>
+          <div class="metric">
+            <div>
+              <div class="metric-label">累计收益</div>
+              <div class="metric-value">¥96,840</div>
+            </div>
+            <div class="metric-row"><span>含已赎回</span><span class="positive">+8.91%</span></div>
+          </div>
+          <div class="metric">
+            <div>
+              <div class="metric-label">XIRR</div>
+              <div class="metric-value">7.42%</div>
+            </div>
+            <div class="metric-row"><span>个人资金收益</span><span class="positive">优于国债</span></div>
+          </div>
+          <div class="metric">
+            <div>
+              <div class="metric-label">TWR</div>
+              <div class="metric-value">6.18%</div>
+            </div>
+            <div class="metric-row"><span>策略表现</span><span class="warning">低于标普</span></div>
+          </div>
+        </div>
+
+        <div class="grid workbench-grid">
+          <section class="panel">
+            <div class="panel-header">
+              <h3>快速记录</h3>
+              <span class="pill">日常操作</span>
+            </div>
+            <div class="panel-body">
+              <div class="notice" style="margin-bottom:12px">低频动作不要混进日常记录；期初持仓、状态校准和历史修订放到旁边的补齐账本入口。</div>
+              <div class="segmented" id="recordTypeSwitch" style="margin-bottom:12px">
+                <button data-type="deposit">入金</button>
+                <button data-type="withdrawal">出金</button>
+                <button class="active" data-type="buy">买入</button>
+                <button data-type="valuation">估值</button>
+                <button data-type="redeem">赎回</button>
+              </div>
+              <form class="record-form">
+                <div class="form-row">
+                  <label><span id="accountFieldLabel">账户</span>
+                    <select>
+                      <option>天天基金</option>
+                      <option>华泰证券</option>
+                      <option>招商银行理财</option>
+                      <option>美元理财</option>
+                    </select>
+                  </label>
+                  <label class="record-product-field">产品
+                    <select>
+                      <option>易方达沪深300ETF联接</option>
+                      <option>纳斯达克100指数</option>
+                      <option>招商稳健理财 90 天</option>
+                      <option>华泰证券现金账户</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label><span id="amountFieldLabel">金额</span>
+                    <input value="10,000.00">
+                  </label>
+                  <label>币种
+                    <select>
+                      <option>CNY</option>
+                      <option>USD</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row product-action-field">
+                  <label>数量/份额
+                    <input value="系统估算 8,417.51">
+                  </label>
+                  <label>手续费规则
+                    <select>
+                      <option>按渠道费率 0.12%</option>
+                      <option>手动输入净额</option>
+                      <option>股票账户默认费率</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="notice" id="recordNotice">买入将按渠道费率自动扣除手续费，数量为估算值，会在账本中标记。</div>
+                <div class="notice" style="margin-top:8px">动作影响：入金/出金只进入账户现金流和 XIRR，不改变产品份额、成本或估值；买入/赎回才改变产品持仓。</div>
+                <div class="notice" style="margin-top:8px">字段规则：入金/出金模式只显示账户和金额；估值模式只显示产品、账户和当前市值，并提交 marketValue；赎回/卖出只显示实际到账金额和赎回/卖出份额。</div>
+                <button type="button" class="btn primary">保存为账本记录</button>
+              </form>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h3>补齐账本入口</h3>
+              <span class="pill gold">低频高影响</span>
+            </div>
+            <div class="panel-body">
+              <div class="task-list">
+                <div class="task-row">
+                  <div><strong>期初持仓导入</strong><span>已有基金、股票、理财从这里建账，不伪造成今日买入。</span></div>
+                  <button class="btn">去初始化</button>
+                </div>
+                <div class="task-row">
+                  <div><strong>持仓状态校准</strong><span>流水乱了时按某日真实份额、市值和成本建立新锚点。</span></div>
+                  <button class="btn">去校准</button>
+                </div>
+                <div class="task-row">
+                  <div><strong>历史记录修订</strong><span>先选产品和某一笔既有操作，再保存旧值、新值和原因。</span></div>
+                  <button class="btn">去记录明细</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h3>当前持仓</h3>
+              <span class="pill">自动估值 6 项</span>
+            </div>
+            <div class="panel-body">
+              <div class="form-row" style="margin-bottom:12px">
+                <label>搜索产品
+                  <input value="输入基金、股票、理财名称或代码">
+                </label>
+                <label>状态筛选
+                  <select>
+                    <option>当前持仓优先，已赎回排后</option>
+                    <option>只看当前持仓</option>
+                    <option>只看已赎回/已关闭</option>
+                  </select>
+                </label>
+              </div>
+              <div class="holding-list">
+                <div class="holding-row">
+                  <div><strong>招商稳健理财 90 天</strong><span>银行理财 · 手动估值 · 年化 3.18%</span></div>
+                  <div><strong>¥286,430</strong><span class="positive">+¥4,820</span></div>
+                </div>
+                <div class="holding-row">
+                  <div><strong>易方达沪深300ETF联接</strong><span>场外基金 · 天天基金 · XIRR 5.62%</span></div>
+                  <div><strong>¥188,540</strong><span class="positive">+¥11,260</span></div>
+                </div>
+                <div class="holding-row">
+                  <div><strong>华泰证券股票账户</strong><span>股票/ETF · 自动行情 · TWR 8.14%</span></div>
+                  <div><strong>¥392,110</strong><span class="positive">+¥31,450</span></div>
+                </div>
+                <div class="holding-row">
+                  <div><strong>USD 固收产品</strong><span>美元理财 · USD/CNY 7.1842 · fallback: 否</span></div>
+                  <div><strong>¥89,487</strong><span class="positive">+$310</span></div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel" style="margin-top:16px">
+          <div class="panel-header">
+            <h3>定投计划</h3>
+            <span class="pill">生成待确认记录</span>
+          </div>
+          <div class="panel-body">
+            <div class="task-list">
+              <div class="task-row">
+                <div><strong>易方达沪深300ETF联接</strong><span>每月 · ¥1,000 · 下次生成 2026-06-18 · 确认前不入账</span></div>
+                <button class="btn">保存定投计划</button>
+              </div>
+              <div class="task-row">
+                <div><strong>到期定投生成</strong><span>后台任务只生成 pending entry，用户确认后才进入正式账本。</span></div>
+                <span class="pill gold">待确认</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div class="grid analysis-grid">
+          <section class="panel">
+            <div class="panel-header">
+              <h3>收益趋势</h3>
+              <div class="segmented">
+                <button class="active">组合</button>
+                <button>沪深300</button>
+                <button>标普500</button>
+                <button>储蓄国债</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="chart" aria-label="收益趋势柱状图">
+                <div class="bar" style="height:38%" data-label="1月"></div>
+                <div class="bar" style="height:44%" data-label="2月"></div>
+                <div class="bar benchmark" style="height:31%" data-label="3月"></div>
+                <div class="bar" style="height:52%" data-label="4月"></div>
+                <div class="bar" style="height:58%" data-label="5月"></div>
+                <div class="bar benchmark" style="height:47%" data-label="6月"></div>
+                <div class="bar" style="height:63%" data-label="7月"></div>
+                <div class="bar" style="height:66%" data-label="8月"></div>
+                <div class="bar benchmark" style="height:54%" data-label="9月"></div>
+                <div class="bar" style="height:71%" data-label="10月"></div>
+                <div class="bar" style="height:75%" data-label="11月"></div>
+                <div class="bar benchmark" style="height:68%" data-label="12月"></div>
+              </div>
+              <div class="legend">
+                <span><i class="dot"></i>组合收益</span>
+                <span><i class="dot" style="background:var(--blue)"></i>基准</span>
+                <span>本月收益 ¥18,420</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h3>待办与异常处理</h3>
+              <span class="pill gold">5 项</span>
+            </div>
+            <div class="panel-body">
+              <div class="task-list" id="pendingList">
+                <div class="task-row">
+                  <div><strong>纳斯达克100指数</strong><span>每月 18 日 · USD 500 · 估算份额</span></div>
+                  <button class="btn confirm-task">确认</button>
+                </div>
+                <div class="task-row">
+                  <div><strong>易方达沪深300ETF联接</strong><span>每周一 · ¥1,000 · 费率 0.12%</span></div>
+                  <button class="btn confirm-task">确认</button>
+                </div>
+                <div class="task-row">
+                  <div><strong>汇率与后台任务</strong><span>USD/CNY 已刷新 · 行情 3 项成功 1 项失败</span></div>
+                  <span class="pill red">需处理</span>
+                </div>
+                <div class="task-row">
+                  <div><strong>缺失成本</strong><span>2 个期初持仓没有历史成本，只能计算建账后收益。</span></div>
+                  <button class="btn">补充</button>
+                </div>
+                <div class="task-row">
+                  <div><strong>Provider 超时</strong><span>1 个基金净值源超时，当前使用上次缓存值。</span></div>
+                  <button class="btn">查看</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="page" id="onboarding">
+        <div class="section-title">
+          <h2>初始化导入</h2>
+          <button class="btn primary">批量粘贴持仓</button>
+        </div>
+        <section class="panel" style="margin-bottom:16px">
+          <div class="panel-header">
+            <h3>先选你的建账场景</h3>
+            <span class="pill">系统自动映射到账本事件</span>
+          </div>
+          <div class="panel-body">
+            <div class="task-list">
+              <div class="task-row">
+                <div><strong>我已经持有产品</strong><span>录入建账日份额、市值和可选历史成本，生成 opening_position。</span></div>
+                <span class="pill">推荐</span>
+              </div>
+              <div class="task-row">
+                <div><strong>我只有当前市值</strong><span>先按 market_value_only 建账，之后可以补成本或只看建账后收益。</span></div>
+                <span class="pill gold">可先开始</span>
+              </div>
+              <div class="task-row">
+                <div><strong>我要批量导入</strong><span>从 Excel/CSV 粘贴后先预览，再写入正式期初持仓。</span></div>
+                <span class="pill">批量</span>
+              </div>
+              <div class="task-row">
+                <div><strong>我要补已清仓收益</strong><span>把已赎回产品收益纳入年度/月度总收益，但不放在当前持仓前面。</span></div>
+                <span class="pill">历史</span>
+              </div>
+            </div>
+          </div>
+        </section>
+        <div class="grid workbench-grid">
+          <section class="panel">
+            <div class="panel-header">
+              <h3>期初持仓</h3>
+              <span class="pill">建账日 2026-06-18</span>
+            </div>
+            <div class="panel-body">
+              <form class="record-form">
+                <div class="form-row">
+                  <label>账户
+                    <select>
+                      <option>天天基金</option>
+                      <option>华泰证券</option>
+                      <option>招商银行理财</option>
+                      <option>美元理财</option>
+                    </select>
+                  </label>
+                  <label>导入方式
+                    <select>
+                      <option>手动新增期初持仓</option>
+                      <option>从 Excel 批量粘贴</option>
+                      <option>CSV 导入</option>
+                      <option>导入已清仓收益汇总</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>产品名称/代码
+                    <input value="易方达沪深300ETF联接 / 110020">
+                  </label>
+                  <label>数据质量
+                    <select>
+                      <option>opening_cost_known</option>
+                      <option>exact_history</option>
+                      <option>market_value_only</option>
+                      <option>manual_estimate</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>当前份额/股数
+                    <input value="82,410.55">
+                  </label>
+                  <label>当前市值
+                    <input value="97,511.36">
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>历史成本
+                    <input value="88,000.00">
+                  </label>
+                  <label>币种
+                    <select>
+                      <option>CNY</option>
+                      <option>USD</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="notice">期初持仓会生成 opening_position，不会伪造成历史买入；建账后收益从建账日之后精确计算。</div>
+                <button type="button" class="btn primary">导入期初持仓</button>
+              </form>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h3>持仓状态校准</h3>
+              <span class="pill gold">用于流水混乱</span>
+            </div>
+            <div class="panel-body">
+              <form class="record-form">
+                <div class="form-row">
+                  <label>产品
+                    <select>
+                      <option>纳斯达克100指数</option>
+                      <option>华泰证券股票账户</option>
+                      <option>招商稳健理财 90 天</option>
+                    </select>
+                  </label>
+                  <label>校准日期
+                    <input value="2026-06-18">
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>真实份额/股数
+                    <input value="15,260.00">
+                  </label>
+                  <label>真实市值
+                    <input value="132,480.00">
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>校准后成本
+                    <input value="121,300.00">
+                  </label>
+                  <label>原因
+                    <select>
+                      <option>历史出入金登记乱了</option>
+                      <option>漏记了一笔交易</option>
+                      <option>账户迁移</option>
+                      <option>券商/渠道对账差异</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="notice">持仓状态校准会生成校准快照 position_reconciliation，保留校准前后状态和原因，从校准日期之后继续精确追踪。</div>
+                <button type="button" class="btn primary">保存校准快照</button>
+              </form>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h3>导入预览</h3>
+            <span class="pill">不会要求逐笔补历史</span>
+          </div>
+          <div class="panel-body">
+            <div class="task-list">
+              <div class="task-row">
+                <div><strong>导入前检查</strong><span>先预览再写入正式账本；建议批量导入前备份本地 SQLite。</span></div>
+                <span class="pill">待确认写入</span>
+              </div>
+              <div class="task-row">
+                <div><strong>冲突处理</strong><span>重复产品 1 条、币种不一致 1 条、缺失成本 2 条；用户确认后才创建 opening_position 或数据质量事项。</span></div>
+                <button class="btn">查看冲突</button>
+              </div>
+              <div class="task-row">
+                <div><strong>CSV 模板</strong><span>accountId,productId,productName,date,currency,quantity,marketValue,costBasis</span></div>
+                <span class="pill">必填列</span>
+              </div>
+              <div class="task-row">
+                <div><strong>错误修复建议</strong><span>按模板补齐错误字段后重新预览；未通过预览不会写入账本。</span></div>
+                <span class="pill gold">先预览</span>
+              </div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>类型</th>
+                  <th>产品</th>
+                  <th>状态锚点</th>
+                  <th>市值</th>
+                  <th>成本</th>
+                  <th>数据质量</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>期初持仓</td>
+                  <td>易方达沪深300ETF联接</td>
+                  <td>2026-06-18</td>
+                  <td>¥97,511.36</td>
+                  <td>¥88,000.00</td>
+                  <td><span class="pill">opening_cost_known</span></td>
+                </tr>
+                <tr>
+                  <td>校准快照</td>
+                  <td>纳斯达克100指数</td>
+                  <td>2026-06-18</td>
+                  <td>¥132,480.00</td>
+                  <td>¥121,300.00</td>
+                  <td><span class="pill gold">reconciled_snapshot</span></td>
+                </tr>
+                <tr>
+                  <td>已清仓汇总</td>
+                  <td>短债基金 A</td>
+                  <td>2025-12-28</td>
+                  <td>¥0.00</td>
+                  <td>¥80,000.00</td>
+                  <td><span class="pill">closed_summary</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <section class="page" id="record">
+        <div class="section-title">
+          <h2>记录明细</h2>
+          <button class="btn primary">选择记录后修订</button>
+        </div>
+        <div class="grid workbench-grid">
+          <section class="panel">
+            <div class="panel-header">
+              <h3>按产品查看</h3>
+              <span class="pill">当前持仓优先</span>
+            </div>
+            <div class="panel-body">
+              <div class="holding-list">
+                <div class="holding-row">
+                  <div><strong>易方达沪深300ETF联接</strong><span>当前持仓 · 8 条操作 · 最近买入 2026-06-18</span></div>
+                  <span class="pill">查看</span>
+                </div>
+                <div class="holding-row">
+                  <div><strong>纳斯达克100指数</strong><span>当前持仓 · 5 条操作 · 含校准快照</span></div>
+                  <span class="pill">查看</span>
+                </div>
+                <div class="holding-row">
+                  <div><strong>招商稳健理财 90 天</strong><span>当前持仓 · 3 条操作 · 手动估值</span></div>
+                  <span class="pill">查看</span>
+                </div>
+                <div class="holding-row">
+                  <div><strong>已赎回短债基金</strong><span>已赎回产品保留 · 已赎回排后 · 4 条操作</span></div>
+                  <span class="pill gold">历史</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h3>选中产品摘要</h3>
+              <span class="pill">易方达沪深300ETF联接</span>
+            </div>
+            <div class="panel-body">
+              <div class="metric-row"><span>当前状态</span><strong>当前持仓</strong></div>
+              <div class="spacer"></div>
+              <div class="metric-row"><span>当前份额</span><strong>90,828.06</strong></div>
+              <div class="spacer"></div>
+              <div class="metric-row"><span>当前市值</span><strong>¥108,240.51</strong></div>
+              <div class="spacer"></div>
+              <div class="metric-row"><span>记录范围</span><strong>期初、买入、估值、出金入金、校准</strong></div>
+              <div class="notice" style="margin-top:12px">修订不是新增操作，只能先在下方明细中选择某一笔历史记录，再保存旧值、新值和修订原因。</div>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h3>操作明细</h3>
+            <span class="pill">选择记录后修订</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th>账户</th>
+                  <th>产品</th>
+                  <th>类型</th>
+                  <th>原币金额</th>
+                  <th>折算 CNY</th>
+                  <th>状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>2026-06-18</td>
+                  <td>天天基金</td>
+                  <td>易方达沪深300ETF联接</td>
+                  <td>期初持仓</td>
+                  <td>¥97,511.36</td>
+                  <td>¥97,511.36</td>
+                  <td><span class="pill">opening_position</span></td>
+                  <td><button class="btn">修订</button></td>
+                </tr>
+                <tr>
+                  <td>2026-06-18</td>
+                  <td>天天基金</td>
+                  <td>纳斯达克100指数</td>
+                  <td>校准快照</td>
+                  <td>$18,438</td>
+                  <td>¥132,480</td>
+                  <td><span class="pill gold">position_reconciliation</span></td>
+                  <td><button class="btn">修订</button></td>
+                </tr>
+                <tr>
+                  <td>2026-06-18</td>
+                  <td>天天基金</td>
+                  <td>易方达沪深300ETF联接</td>
+                  <td>买入</td>
+                  <td>¥10,000</td>
+                  <td>¥10,000</td>
+                  <td><span class="pill">已入账</span></td>
+                  <td><button class="btn">修订</button></td>
+                </tr>
+                <tr>
+                  <td>2026-06-17</td>
+                  <td>美元理财</td>
+                  <td>USD 固收产品</td>
+                  <td>估值</td>
+                  <td>$12,460</td>
+                  <td>¥89,487</td>
+                  <td><span class="pill">USD/CNY</span></td>
+                  <td><button class="btn">修订</button></td>
+                </tr>
+                <tr>
+                  <td>2026-06-12</td>
+                  <td>招商银行理财</td>
+                  <td>招商稳健理财 90 天</td>
+                  <td>估值</td>
+                  <td>¥286,430</td>
+                  <td>¥286,430</td>
+                  <td><span class="pill gold">手动</span></td>
+                  <td><button class="btn">修订</button></td>
+                </tr>
+                <tr>
+                  <td>2026-06-08</td>
+                  <td>华泰证券</td>
+                  <td>华泰证券股票账户</td>
+                  <td>修订历史</td>
+                  <td>¥-3,000</td>
+                  <td>¥-3,000</td>
+                  <td><span class="pill red">已重算</span></td>
+                  <td><button class="btn">查看</button></td>
+                </tr>
+                <tr>
+                  <td>2025-12-28</td>
+                  <td>天天基金</td>
+                  <td>已赎回短债基金</td>
+                  <td>赎回</td>
+                  <td>¥82,180</td>
+                  <td>¥82,180</td>
+                  <td><span class="pill gold">已赎回排后</span></td>
+                  <td><button class="btn">修订</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h3>修订工作区</h3>
+            <span class="pill red">先选记录再修订</span>
+          </div>
+          <div class="panel-body">
+            <div class="task-list">
+              <div class="task-row">
+                <div><strong>建议先备份数据库</strong><span>修订和校准会影响当前持仓、收益分析、PDF 和 Codex API 导出。</span></div>
+                <span class="pill gold">高影响</span>
+              </div>
+              <div class="task-row">
+                <div><strong>当前选中：2026-06-18 · 期初持仓</strong><span>原成本 ¥88,000，新成本 ¥89,000，原因：期初成本录错。</span></div>
+                <button class="btn">保存修订</button>
+              </div>
+              <div class="task-row">
+                <div><strong>影响范围：从被修订日期起重算该产品后续状态</strong><span>会更新当前持仓、月度/年度收益、PDF 和 Codex API 快照。</span></div>
+                <span class="pill gold">需备份</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section class="page" id="analysis">
+        <div class="section-title">
+          <h2>收益分析</h2>
+          <div class="segmented">
+            <button class="active">本月</button>
+            <button>今年</button>
+            <button>今年年初至今</button>
+            <button>最近一年</button>
+            <button>指定年份</button>
+          </div>
+        </div>
+        <section class="panel" style="margin-bottom:16px">
+          <div class="panel-header">
+            <h3>收益口径</h3>
+            <span class="pill">当前：建账后精确</span>
+          </div>
+          <div class="panel-body">
+            <div class="segmented">
+              <button class="active">建账后精确</button>
+              <button>含期初成本估算</button>
+              <button>全部产品含已赎回</button>
+            </div>
+            <div class="notice" style="margin-top:12px">当前分析口径：今年年初至今 · 全部资产 · 全部币种 · 全部类型 · 按收益金额排序 · 建账后精确 · 包含已赎回产品。</div>
+            <div class="notice" style="margin-top:8px">当前口径摘要：本页包含已赎回产品；USD 产品已按缓存 USD/CNY 折算；1 条汇率使用 fallback；Baseline 缓存日期为 2026-06-18。</div>
+            <div class="notice" style="margin-top:8px">缺少完整历史流水时，默认只展示建账后精确收益；提供历史成本后才把期初估算收益纳入对比。</div>
+          </div>
+        </section>
+        <div class="grid analysis-grid">
+          <section class="panel">
+            <div class="panel-header">
+              <h3>资产收益排行</h3>
+              <div class="segmented">
+                <button class="active">XIRR</button>
+                <button>TWR</button>
+                <button>年化收益率</button>
+                <button>最大回撤</button>
+                <button>收益率</button>
+                <button>收益金额</button>
+                <button>持有规模</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="ranking-list">
+                <div class="ranking-row">
+                  <div><strong>华泰证券股票账户</strong><span>股票/ETF · 当前持有</span></div>
+                  <div><strong class="positive">XIRR 9.84%</strong><span>TWR 8.14% · 年化收益率 9.84% · 最大回撤 -6.20% · ¥31,450</span></div>
+                </div>
+                <div class="ranking-row">
+                  <div><strong>纳斯达克100指数</strong><span>场外基金 · USD 折算</span></div>
+                  <div><strong class="positive">XIRR 8.31%</strong><span>TWR 7.92% · 年化收益率 8.31% · 最大回撤 -8.80% · ¥18,930</span></div>
+                </div>
+                <div class="ranking-row">
+                  <div><strong>已赎回短债基金</strong><span>场外基金 · 已关闭</span></div>
+                  <div><strong class="positive">XIRR 4.02%</strong><span>TWR 3.88% · 年化收益率 4.02% · 最大回撤 0.00% · ¥2,180</span></div>
+                </div>
+                <div class="ranking-row">
+                  <div><strong>招商稳健理财 90 天</strong><span>银行理财 · 手动估值</span></div>
+                  <div><strong class="positive">3.18%</strong><span>¥4,820</span></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h3>Baseline 计算说明</h3>
+              <span class="pill">数字与来源合并</span>
+            </div>
+            <div class="panel-body">
+              <div class="grid">
+                <div class="baseline-card rich-tooltip-target" tabindex="0">
+                  <div class="metric-label">沪深300 基准</div>
+                  <strong class="positive">+4.12%</strong>
+                  <div class="baseline-meta">
+                    <span>数据来源：中证指数日线缓存</span>
+                    <span>计算区间：2026-01-01 至 2026-06-18</span>
+                  </div>
+                  <div class="rich-tooltip">
+                    <h4>沪深300 K线图</h4>
+                    <div class="kline" aria-label="沪深300 K线图">
+                      <span class="candle" style="--body:28px;--wick:12px;--offset:14px;--color:#5fb69e"></span>
+                      <span class="candle" style="--body:34px;--wick:8px;--offset:8px;--color:#5fb69e"></span>
+                      <span class="candle" style="--body:20px;--wick:16px;--offset:26px;--color:#c65f4a"></span>
+                      <span class="candle" style="--body:36px;--wick:10px;--offset:14px;--color:#5fb69e"></span>
+                      <span class="candle" style="--body:24px;--wick:12px;--offset:20px;--color:#c65f4a"></span>
+                      <span class="candle" style="--body:42px;--wick:8px;--offset:6px;--color:#5fb69e"></span>
+                      <span class="candle" style="--body:30px;--wick:14px;--offset:12px;--color:#5fb69e"></span>
+                      <span class="candle" style="--body:38px;--wick:8px;--offset:6px;--color:#5fb69e"></span>
+                    </div>
+                    <p>起点 3,820.16，终点 3,977.55，区间收益 = 3,977.55 / 3,820.16 - 1 = 4.12%。这些点位来自 baseline_data_points 缓存表，由后台任务每日增量更新。</p>
+                  </div>
+                </div>
+
+                <div class="baseline-card rich-tooltip-target" tabindex="0">
+                  <div class="metric-label">标普500 基准</div>
+                  <strong class="positive">+6.94%</strong>
+                  <div class="baseline-meta">
+                    <span>数据来源：S&P 500 日线 + USD/CNY 汇率</span>
+                    <span>计算区间：2026-01-01 至 2026-06-18</span>
+                  </div>
+                  <div class="rich-tooltip">
+                    <h4>标普500 K线图</h4>
+                    <div class="kline" aria-label="标普500 K线图">
+                      <span class="candle" style="--body:24px;--wick:12px;--offset:18px;--color:#7da6d8"></span>
+                      <span class="candle" style="--body:32px;--wick:9px;--offset:12px;--color:#7da6d8"></span>
+                      <span class="candle" style="--body:28px;--wick:13px;--offset:16px;--color:#c65f4a"></span>
+                      <span class="candle" style="--body:40px;--wick:8px;--offset:9px;--color:#7da6d8"></span>
+                      <span class="candle" style="--body:30px;--wick:11px;--offset:13px;--color:#7da6d8"></span>
+                      <span class="candle" style="--body:45px;--wick:8px;--offset:5px;--color:#7da6d8"></span>
+                      <span class="candle" style="--body:34px;--wick:10px;--offset:9px;--color:#c65f4a"></span>
+                      <span class="candle" style="--body:48px;--wick:8px;--offset:3px;--color:#7da6d8"></span>
+                    </div>
+                    <p>美元指数收益先按 S&P 500 起止点位计算，再乘以 USD/CNY 起止汇率变化折算为 CNY 基准收益。指数点位和汇率都缓存，不需要每次实时查询。</p>
+                  </div>
+                </div>
+
+                <div class="baseline-card rich-tooltip-target" tabindex="0">
+                  <div class="metric-label">储蓄国债基准</div>
+                  <strong class="positive">+0.79%</strong>
+                  <div class="baseline-meta">
+                    <span>国债收益率来源：财政部/承销银行公告</span>
+                    <span>年利率 1.70% · 按日折算 169 天</span>
+                  </div>
+                  <div class="rich-tooltip">
+                    <h4>国债收益率来源</h4>
+                    <p>示例使用最近一期可购买储蓄国债 5 年期票面年利率 1.70%。后台任务把公告日期、期限、年利率、来源链接和生效期写入 baseline_data_points。</p>
+                    <p>按日折算：区间收益 = 1.70% × 169 / 365 = 0.79%。若用户选择 3 年期或别的期限，基准会按对应票面年利率重算。</p>
+                  </div>
+                </div>
+              </div>
+              <div class="notice" style="margin-top:12px">
+                基准可信度：所有 baseline 数字都必须显示缓存日期、来源、起止值、币种、汇率处理和 fallback 状态；缺数据时展示缺口，不伪造结果。
+              </div>
+            </div>
+          </section>
+        </div>
+
+      </section>
+
+      <section class="page" id="sources">
+        <div class="section-title">
+          <h2>数据源</h2>
+          <span class="pill">后台补齐 · 每日增量更新</span>
+        </div>
+        <div class="grid summary-grid">
+          <div class="metric">
+            <div>
+              <div class="metric-label">沪深300指数缓存</div>
+              <div class="metric-value">3,977.55</div>
+            </div>
+            <div class="metric-row"><span>baseline_data_points</span><span>2026-06-18</span></div>
+          </div>
+          <div class="metric">
+            <div>
+              <div class="metric-label">标普500指数缓存</div>
+              <div class="metric-value">6,184.20</div>
+            </div>
+            <div class="metric-row"><span>USD/CNY 同步</span><span>7.1842</span></div>
+          </div>
+          <div class="metric">
+            <div>
+              <div class="metric-label">储蓄国债收益率</div>
+              <div class="metric-value">1.70%</div>
+            </div>
+            <div class="metric-row"><span>5 年期票面年利率</span><span>2026-06-10</span></div>
+          </div>
+          <div class="metric">
+            <div>
+              <div class="metric-label">最近后台补齐</div>
+              <div class="metric-value">09:31</div>
+            </div>
+            <div class="metric-row"><span>指数、汇率、国债收益率缓存</span><span>成功</span></div>
+          </div>
+        </div>
+
+        <section class="panel" style="margin:16px 0">
+          <div class="panel-header">
+            <h3>Provider 健康检查</h3>
+            <span class="pill">不把实时查询放在页面打开链路</span>
+          </div>
+          <div class="panel-body">
+            <div class="task-list">
+              <div class="task-row">
+                <div><strong>缓存缺口由后台任务补齐</strong><span>服务启动后只补缺失日期和新公告，页面优先读取本地缓存。</span></div>
+                <span class="pill">增量</span>
+              </div>
+              <div class="task-row">
+                <div><strong>缓存缺口队列</strong><span>缺少 2026-06-17 标普500点位和 1 条 USD/CNY；后台任务下次只补这些日期。</span></div>
+                <button class="btn">补齐缺口</button>
+              </div>
+              <div class="task-row">
+                <div><strong>行情 Provider</strong><span>最近成功 09:31，1 项超时已生成数据质量事项。</span></div>
+                <span class="pill gold">部分失败</span>
+              </div>
+              <div class="task-row">
+                <div><strong>Provider 失败恢复</strong><span>下一步：检查 Provider 配置或网络后重试；也可以保留缓存并去快速记录手动登记估值。</span></div>
+                <button class="btn">去快速记录</button>
+              </div>
+              <div class="task-row">
+                <div><strong>待配置环境变量：MARKET_DATA_API_KEY</strong><span>配置后再启用行情 Provider；未配置时可继续手动录入净值/价格。</span></div>
+                <span class="pill gold">需配置</span>
+              </div>
+              <div class="task-row">
+                <div><strong>汇率 Provider</strong><span>USD/CNY 已启用，密钥只保存在本机环境变量，不进入导出 API。</span></div>
+                <span class="pill">正常</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div class="grid analysis-grid">
+          <section class="panel">
+            <div class="panel-header">
+              <h3>指数与汇率时序</h3>
+              <span class="pill">缓存数据</span>
+            </div>
+            <div class="panel-body">
+              <div class="metric-label">沪深300 · 每日收盘点位</div>
+              <div class="source-line">
+                <span style="--h:36px"></span><span style="--h:44px"></span><span style="--h:30px"></span><span style="--h:52px"></span><span style="--h:48px"></span><span style="--h:58px"></span><span style="--h:62px"></span><span style="--h:68px"></span><span style="--h:60px"></span><span style="--h:72px"></span><span style="--h:76px"></span><span style="--h:82px"></span>
+              </div>
+              <div class="metric-label" style="margin-top:14px">标普500 · USD 价格指数</div>
+              <div class="source-line blue">
+                <span style="--h:28px"></span><span style="--h:34px"></span><span style="--h:32px"></span><span style="--h:46px"></span><span style="--h:50px"></span><span style="--h:54px"></span><span style="--h:48px"></span><span style="--h:64px"></span><span style="--h:66px"></span><span style="--h:70px"></span><span style="--h:74px"></span><span style="--h:80px"></span>
+              </div>
+              <div class="metric-label" style="margin-top:14px">USD/CNY · 汇率缓存</div>
+              <div class="source-line gold">
+                <span style="--h:54px"></span><span style="--h:56px"></span><span style="--h:52px"></span><span style="--h:58px"></span><span style="--h:57px"></span><span style="--h:60px"></span><span style="--h:61px"></span><span style="--h:59px"></span><span style="--h:62px"></span><span style="--h:64px"></span><span style="--h:63px"></span><span style="--h:65px"></span>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h3>国债收益率与来源</h3>
+              <span class="pill">官方公告缓存</span>
+            </div>
+            <div class="panel-body">
+              <div class="task-list">
+                <div class="task-row">
+                  <div><strong>2026 第四期储蓄国债</strong><span>5 年期 · 年利率 1.70% · 2026-06-10 起息</span></div>
+                  <span class="pill">用于基准</span>
+                </div>
+                <div class="task-row">
+                  <div><strong>2026 第三期储蓄国债</strong><span>3 年期 · 年利率 1.63% · 可切换期限</span></div>
+                  <span class="pill">备用</span>
+                </div>
+                <div class="task-row">
+                  <div><strong>后台任务</strong><span>每日只补充新日期：指数、汇率、国债收益率缓存，不重复全量查询。</span></div>
+                  <span class="pill">增量</span>
+                </div>
+              </div>
+              <pre class="api-preview" style="margin-top:12px">baseline_data_points
+date        source      kind           value
+2026-06-18  CSI         CSI300_CLOSE   3977.55
+2026-06-18  SPDJI       SP500_CLOSE    6184.20
+2026-06-18  FX          USD_CNY        7.1842
+2026-06-10  MOF/BANK    CN_SAVINGS_BOND_5Y  1.70%</pre>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="page" id="jobs">
+        <div class="grid workbench-grid">
+          <section class="panel">
+            <div class="panel-header">
+              <h3>汇率与后台任务</h3>
+              <span class="pill">运行中</span>
+            </div>
+            <div class="panel-body">
+              <div class="task-list">
+                <div class="task-row">
+                  <div><strong>USD/CNY 汇率刷新</strong><span>最近成功 2026-06-18 09:31 · rate 7.1842</span></div>
+                  <span class="pill">成功</span>
+                </div>
+                <div class="task-row">
+                  <div><strong>基金与股票行情刷新</strong><span>6 项成功 · 1 项 provider 超时</span></div>
+                  <span class="pill red">部分失败</span>
+                </div>
+                <div class="task-row">
+                  <div><strong>Baseline 数据补齐</strong><span>每日增量更新指数、汇率、国债收益率缓存。</span></div>
+                  <span class="pill">成功</span>
+                </div>
+                <div class="task-row">
+                  <div><strong>定投计划生成</strong><span>生成 2 笔待确认 · 没有重复入账</span></div>
+                  <span class="pill gold">待确认</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h3>导出 PDF 与 Codex 分析 API</h3>
+              <div class="actions">
+                <button class="btn">备份数据库</button>
+                <button class="btn">恢复数据库</button>
+                <button class="btn primary">导出 PDF</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="task-list" style="margin-bottom:12px">
+                <div class="task-row">
+                  <div><strong>导出前检查</strong><span>导出前口径：建账后精确 · 包含已赎回产品 · CNY 基准 · PDF/API 将携带数据质量标记；最近备份今天 09:00。</span></div>
+                  <span class="pill">可导出</span>
+                </div>
+              <div class="task-row">
+                <div><strong>风险标记会进入 PDF/API</strong><span>数据风险摘要：fallback 汇率 1 项 · Provider 超时 1 项 · 未确认定投 2 笔；3 项数据质量会随导出快照保留。</span></div>
+                <button class="btn">查看详情</button>
+              </div>
+              <div class="task-row">
+                <div><strong>标记已解决</strong><span>表示问题已经修复，不再出现在打开问题列表。</span></div>
+                <span class="pill">修复</span>
+              </div>
+              <div class="task-row">
+                <div><strong>接受风险</strong><span>表示问题未修复，只是允许继续导出；PDF/API 仍会携带风险标记。</span></div>
+                <span class="pill gold">保留标记</span>
+              </div>
+            </div>
+              <div class="notice" style="margin-bottom:12px">本地 SQLite 数据库建议定期备份；最近备份：今天 09:00。恢复数据库会先创建当前数据库的安全副本。</div>
+              <pre class="api-preview">GET /api/export/analysis-snapshot
+{
+  "baseCurrency": "CNY",
+  "totalMarketValue": 1183260,
+  "xirr": 0.0742,
+  "twr": 0.0618,
+  "fx": [{ "pair": "USD/CNY", "date": "2026-06-18", "rate": 7.1842 }],
+  "baseline_data_points": ["CSI300_CLOSE", "SP500_CLOSE", "USD_CNY", "CN_SAVINGS_BOND_5Y"],
+  "dataQuality": ["manual-bank-valuation", "one-market-provider-timeout"]
+}</pre>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const tooltipDescriptions = {
+      投资总览: '查看投资组合总览、收益指标、待办任务和最近数据状态。',
+      初始化导入: '一次性导入已经持有的产品、已清仓收益汇总和建账日状态。计划导入适合从 Excel、CSV 或账户截图整理出的初始持仓。',
+      记录明细: '按产品查看所有操作明细，选择某一条历史记录后才能修订。当前仍持仓产品排前，已赎回产品保留并排后。',
+      收益分析: '查看收益金额、收益率、XIRR、TWR、基准对比和不同分析时间段下的表现。',
+      数据源: '查看指数、汇率、国债收益率缓存，后台任务每日增量补齐这些 baseline_data_points。',
+      任务中心: '查看后台任务、数据质量、汇率行情和备份状态；PDF 与 Codex API 保留为次要操作。',
+      备份数据库: '备份当前本地 SQLite 数据库，建议在批量导入、校准或大规模修订前执行。',
+      恢复数据库: '从已有备份恢复本地 SQLite 数据库；恢复前会自动保存当前数据库副本。',
+      刷新估值: '刷新估值会拉取已配置的行情、基金净值、汇率和基准数据；失败时保留上次数据并标记原因。',
+      'Codex 分析 API': 'Codex 分析 API 会导出结构化 JSON 快照，供本地 Codex 对投资组合做进一步分析。',
+      '导出 PDF': '导出 PDF 会生成当前投资汇总报表，包含资产、收益率、收益金额、数据质量和基准对比。',
+      入金: '入金：记录资金进入某个投资账户，只影响账户现金流和 XIRR，不改变任何产品份额或成本。',
+      出金: '出金：记录资金离开投资账户；如果是产品卖出或赎回到账，应使用赎回动作避免重复计算。',
+      买入: '买入：记录资金进入某个产品后的实际净投入，手续费可按渠道规则自动扣除。',
+      估值: '估值：只记录产品当前净值、市值或累计收益变化，不应同时包含出入金或交易。',
+      赎回: '赎回：记录产品卖出或赎回后的实际到账金额，并计入已实现收益。',
+      期初: '期初：用于建账初始化，把已经持有的产品登记成 opening_position，不伪造成历史买入。',
+      校准: '校准：当历史流水不完整时，用真实持仓建立新状态锚点，生成 position_reconciliation。',
+      批量粘贴持仓: '从 Excel 或表格复制多行持仓，一次性生成待确认的期初持仓导入预览。',
+      导入期初持仓: '保存当前产品在建账日的真实份额、市值和可选历史成本，作为后续收益计算起点。',
+      保存校准快照: '保存某个产品在指定日期的真实持仓状态，保留校准前后差异和原因。',
+      选择记录后修订: '先在下方操作明细中选中一条历史记录，再修订旧值、新值和原因；不能直接新增修订。',
+      新增产品: '创建新的投资产品资料，包括名称、代码、币种、类型、渠道和行情配置。',
+      查看: '打开该产品或该操作的完整明细，已赎回产品仍然可以查看和修订历史记录。',
+      修订: '修订选中的既有操作，保留原记录和新记录，并从该操作日期之后重新计算状态。',
+      确认: '确认后台生成的定投或待处理记录；确认后才进入正式账本。',
+      本月: '分析时间段：只统计当前自然月内的收益、现金流和基准表现。',
+      今年: '分析时间段：统计当前自然年内的收益表现。',
+      今年年初至今: '分析时间段：从今年 1 月 1 日到当前日期，适合查看 YTD 表现。',
+      最近一年: '分析时间段：从当前日期向前滚动 12 个月，适合跨年比较。',
+      指定年份: '分析时间段：选择某一个完整自然年查看收益和基准表现。',
+      组合: '查看整个投资组合的收益趋势。',
+      沪深300: '使用沪深300或等价中国股票指数作为基准线。',
+      标普500: '使用标普500或等价美股指数作为基准线，必要时折算为 CNY。',
+      储蓄国债: '使用中国储蓄式国债收益率作为低风险固定收益基准。'
+    };
+
+    function applyTooltips() {
+      document.querySelectorAll('button').forEach((button) => {
+        const label = button.childNodes[0]?.textContent?.trim() || button.textContent.trim();
+        const tooltip = tooltipDescriptions[label] || tooltipDescriptions[button.textContent.trim()];
+        if (tooltip) {
+          button.classList.add('tooltip-target');
+          button.dataset.tooltip = tooltip;
+          button.title = tooltip;
+        }
+      });
+    }
+
+    const pageTitles = {
+      overview: ['投资总览', '2026-06-18 · 含已赎回产品和美元折算收益'],
+      onboarding: ['初始化导入', '期初持仓、已清仓收益汇总和持仓状态校准'],
+      record: ['记录明细', '按产品查看所有操作，当前持仓优先，已赎回产品排后保留'],
+      analysis: ['收益分析', '选择分析时间段并查看 Baseline 计算说明'],
+      sources: ['数据源', '指数、汇率、国债收益率缓存和后台补齐状态'],
+      jobs: ['任务中心', '汇率、行情、定投、备份']
+    };
+
+    document.querySelectorAll('.nav button').forEach((button) => {
+      button.addEventListener('click', () => {
+        const page = button.dataset.page;
+        document.querySelectorAll('.nav button').forEach((item) => item.classList.remove('active'));
+        document.querySelectorAll('.page').forEach((item) => item.classList.remove('active'));
+        button.classList.add('active');
+        document.getElementById(page).classList.add('active');
+        document.querySelector('.topbar h1').textContent = pageTitles[page][0];
+        document.querySelector('.topbar p').textContent = pageTitles[page][1];
+      });
+    });
+
+    const notices = {
+      deposit: '入金只记录资金进入投资账户，不改变任何产品的份额、成本或估值。',
+      withdrawal: '出金只记录资金离开投资账户；产品赎回应使用“赎回”，避免重复计算收益。',
+      buy: '买入将按渠道费率自动扣除手续费，数量为估算值，会在账本中标记。',
+      valuation: '估值登记前需要确保之前的入金、出金、买入、赎回已经登记完成。',
+      redeem: '赎回/卖出请登记扣完手续费后的实际到账金额，会进入已实现收益并参与统计。',
+      opening: '期初持仓用于建账初始化，不伪造成历史买入；历史收益会按数据质量标记。',
+      reconcile: '持仓状态校准用于流水混乱时创建校准快照，从校准日期之后继续精确追踪。'
+    };
+
+      document.querySelectorAll('#recordTypeSwitch button').forEach((button) => {
+      button.addEventListener('click', () => {
+        document.querySelectorAll('#recordTypeSwitch button').forEach((item) => item.classList.remove('active'));
+        button.classList.add('active');
+        const isAccountFlow = button.dataset.type === 'deposit' || button.dataset.type === 'withdrawal';
+        const isValuation = button.dataset.type === 'valuation';
+        const isRedeem = button.dataset.type === 'redeem';
+        document.getElementById('recordNotice').textContent = notices[button.dataset.type];
+        document.querySelector('.record-product-field').style.display = isAccountFlow ? 'none' : '';
+        document.querySelector('.product-action-field').style.display = isAccountFlow || isValuation ? 'none' : '';
+        document.getElementById('accountFieldLabel').textContent = isAccountFlow ? '账户现金流账户' : '账户';
+        document.querySelector('.product-action-field label:first-child').childNodes[0].textContent = isRedeem ? '赎回/卖出份额' : '数量/份额';
+        document.getElementById('amountFieldLabel').textContent = isValuation ? '当前市值' : isRedeem ? '实际到账金额' : '金额';
+      });
+    });
+
+    document.querySelectorAll('.confirm-task').forEach((button) => {
+      button.addEventListener('click', () => {
+        button.textContent = '已确认';
+        button.classList.add('primary');
+        button.disabled = true;
+      });
+    });
+
+    document.getElementById('refreshButton').addEventListener('click', () => {
+      document.querySelector('.sidebar-block:last-child .mini-list').insertAdjacentHTML(
+        'beforeend',
+        '<div class="mini-row"><span>刚刚刷新</span><strong>成功</strong></div>'
+      );
+    });
+
+    document.getElementById('exportButton').addEventListener('click', () => {
+      alert('静态 MVP：这里将触发 PDF 导出。');
+    });
+
+    applyTooltips();
+  </script>
+</body>
+</html>
