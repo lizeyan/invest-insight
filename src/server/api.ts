@@ -10,6 +10,7 @@ import type { RecurringPlanRecord } from './database';
 import { fxRatesFromBaselineDataPoints } from './fx';
 import { listEffectiveLedgerEvents, listEffectiveLedgerEventsByProduct } from './effective-ledger';
 import { calculatePortfolioFallbackReturn, calculatePortfolioTwr, calculatePortfolioXirr } from './portfolio-metrics';
+import { lookupProductMetadataByCode, normalizeProductMetadataCode } from './product-metadata';
 import { localTimestampString } from './time';
 
 export type ApiHandler = (request: Request) => Promise<Response>;
@@ -87,6 +88,19 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
 
     if (request.method === 'GET' && url.pathname === '/api/products') {
       return json({ products: listPublicProducts(database, defaultDate) });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/product-metadata') {
+      const code = url.searchParams.get('code') ?? '';
+      const normalizedCode = normalizeProductMetadataCode(code);
+      if (normalizedCode === undefined) {
+        return json({ error: 'invalid_product_metadata', field: 'code' }, 400);
+      }
+      const metadata = lookupProductMetadataByCode(normalizedCode);
+      if (metadata === undefined) {
+        return json({ error: 'product_metadata_not_found', code: normalizedCode }, 404);
+      }
+      return json({ metadata });
     }
 
     if (request.method === 'GET' && url.pathname === '/api/accounts') {

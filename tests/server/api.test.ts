@@ -166,6 +166,79 @@ describe('local API handler', () => {
     await expect(response.json()).resolves.toEqual({ error: 'invalid_date', field: 'date' });
   });
 
+
+  it('looks up product metadata by code for product creation forms', async () => {
+    database = seededDatabase();
+    const api = createApiHandler(database);
+
+    const response = await api(new Request('http://127.0.0.1/api/product-metadata?code=600519'));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body).toEqual({
+      metadata: {
+        code: '600519',
+        name: '贵州茅台',
+        kind: 'stock',
+        market: 'SSE',
+        valuationSource: 'auto'
+      }
+    });
+  });
+
+  it('looks up China Merchants Bank wealth product metadata by code', async () => {
+    database = seededDatabase();
+    const api = createApiHandler(database);
+
+    const cmbMonthly = await api(new Request('http://127.0.0.1/api/product-metadata?code=103554'));
+    const cmbMonthlyBody = await cmbMonthly.json();
+    const chaochaoBao = await api(new Request('http://127.0.0.1/api/product-metadata?code=8920'));
+    const chaochaoBaoBody = await chaochaoBao.json();
+    const distributedWealth = await api(new Request('http://127.0.0.1/api/product-metadata?code=GD040202'));
+    const distributedWealthBody = await distributedWealth.json();
+
+    expect(cmbMonthly.status).toBe(200);
+    expect(cmbMonthlyBody).toEqual({
+      metadata: {
+        code: '103554',
+        name: '招商理财招运添进一个月持有期',
+        kind: 'bank_wealth',
+        market: 'BANK_MANUAL',
+        valuationSource: 'manual'
+      }
+    });
+    expect(chaochaoBao.status).toBe(200);
+    expect(chaochaoBaoBody).toEqual({
+      metadata: {
+        code: '8920',
+        name: '朝朝宝',
+        kind: 'bank_wealth',
+        market: 'BANK_MANUAL',
+        valuationSource: 'manual'
+      }
+    });
+    expect(distributedWealth.status).toBe(200);
+    expect(distributedWealthBody).toEqual({
+      metadata: {
+        code: 'GD040202',
+        name: '光大理财阳光金乐享天天添7天持有D',
+        kind: 'bank_wealth',
+        market: 'BANK_MANUAL',
+        valuationSource: 'manual'
+      }
+    });
+  });
+
+  it('returns not found when product metadata code is unknown', async () => {
+    database = seededDatabase();
+    const api = createApiHandler(database);
+
+    const response = await api(new Request('http://127.0.0.1/api/product-metadata?code=999999'));
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({ error: 'product_metadata_not_found', code: '999999' });
+  });
+
   it('uses saved revisions when calculating portfolio summary', async () => {
     database = seededDatabase();
     const api = createApiHandler(database);
