@@ -4598,6 +4598,7 @@ describe('App shell', () => {
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
     await user.clear(screen.getByLabelText('产品名称'));
     await user.type(screen.getByLabelText('产品名称'), '沪深300指数基金');
+    await user.type(screen.getByLabelText('期初份额/数量'), '100');
     await user.clear(screen.getByLabelText('当前市值'));
     await user.type(screen.getByLabelText('当前市值'), '3000');
     await user.clear(screen.getByLabelText('历史成本'));
@@ -4635,12 +4636,51 @@ describe('App shell', () => {
     );
   });
 
+  it('leaves manual opening-position numeric inputs blank by default', async () => {
+    mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+
+    expect(screen.getByLabelText('期初份额/数量')).toHaveValue('');
+    expect(screen.getByLabelText('期初单位净值')).toHaveValue('');
+    expect(screen.getByLabelText('当前市值')).toHaveValue('');
+    expect(screen.getByLabelText('历史成本')).toHaveValue('');
+  });
+
+  it('derives manual opening-position market value from quantity and unit net value when current market value is blank', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.clear(screen.getByLabelText('产品名称'));
+    await user.type(screen.getByLabelText('产品名称'), '单位净值导入基金');
+    await user.clear(screen.getByLabelText('期初份额/数量'));
+    await user.type(screen.getByLabelText('期初份额/数量'), '100');
+    await user.type(screen.getByLabelText('期初单位净值'), '1.2345');
+    await user.clear(screen.getByLabelText('当前市值'));
+    await user.clear(screen.getByLabelText('历史成本'));
+    await user.type(screen.getByLabelText('历史成本'), '120');
+    await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
+
+    expect(await screen.findByText('期初持仓已导入')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/onboarding/opening-positions',
+      expect.objectContaining({
+        body: expect.stringContaining('"marketValue":123.45')
+      })
+    );
+  });
+
   it('blocks manual opening-position import when product currency does not match the selected account', async () => {
     const fetchMock = mockFetch();
     const user = userEvent.setup();
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await fillOpeningPositionRequiredInputs(user);
     await user.selectOptions(screen.getByLabelText('期初归属账户'), 'fund-account');
     await user.selectOptions(screen.getByLabelText('期初产品币种'), 'USD');
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
@@ -4657,6 +4697,7 @@ describe('App shell', () => {
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
     await user.clear(screen.getByLabelText('产品名称'));
     await user.type(screen.getByLabelText('产品名称'), '只知道市值基金');
+    await user.type(screen.getByLabelText('期初份额/数量'), '100');
     await user.clear(screen.getByLabelText('当前市值'));
     await user.type(screen.getByLabelText('当前市值'), '3000');
     await user.clear(screen.getByLabelText('历史成本'));
@@ -4684,6 +4725,7 @@ describe('App shell', () => {
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
     await user.click(await screen.findByRole('button', { name: '我只有当前市值' }));
+    await fillOpeningPositionRequiredInputs(user);
 
     expect(screen.getByRole('button', { name: '我只有当前市值' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByLabelText('历史成本')).toHaveValue('');
@@ -4713,6 +4755,7 @@ describe('App shell', () => {
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
     await user.selectOptions(screen.getByLabelText('期初产品类型'), 'bank_wealth');
+    await user.type(screen.getByLabelText('当前市值'), '3000');
 
     expect(screen.queryByLabelText('期初份额/数量')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
@@ -4742,7 +4785,7 @@ describe('App shell', () => {
     await user.click(screen.getByRole('button', { name: '我已经持有产品' }));
 
     expect(screen.getByRole('button', { name: '我已经持有产品' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByLabelText('历史成本')).toHaveValue('88000');
+    expect(screen.getByLabelText('历史成本')).toHaveValue('');
     expect(screen.getByText('已持有且知道成本：请核对建账日市值和历史成本。')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '我要批量导入' }));
@@ -4766,8 +4809,8 @@ describe('App shell', () => {
     expect(screen.getByText('场景 已知成本')).toBeInTheDocument();
     expect(screen.getByText('单条期初持仓')).toBeInTheDocument();
     expect(screen.getByLabelText('期初持仓状态')).toHaveClass('onboardingSummaryLane', 'opening');
-    expect(screen.getByText('当前市值 ¥97,511.36')).toBeInTheDocument();
-    expect(screen.getByText('历史成本 ¥88,000.00')).toBeInTheDocument();
+    expect(screen.getByText('当前市值 -')).toBeInTheDocument();
+    expect(screen.getByText('历史成本 成本待补')).toBeInTheDocument();
     expect(screen.getByLabelText('批量导入状态')).toHaveClass('onboardingSummaryLane', 'batch');
     expect(screen.getByText('批量预览 0')).toBeInTheDocument();
     expect(screen.getByText('不可提交')).toBeInTheDocument();
@@ -4799,6 +4842,7 @@ describe('App shell', () => {
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
     await user.clear(screen.getByLabelText('建账日期'));
     await user.type(screen.getByLabelText('建账日期'), '2026-06-15');
+    await fillOpeningPositionRequiredInputs(user);
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
 
     expect(await screen.findByText('期初持仓已导入')).toBeInTheDocument();
@@ -4819,6 +4863,7 @@ describe('App shell', () => {
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
     await user.clear(screen.getByLabelText('期初份额/数量'));
     await user.type(screen.getByLabelText('期初份额/数量'), '82410.55');
+    await user.type(screen.getByLabelText('当前市值'), '3000');
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
 
     expect(await screen.findByText('期初持仓已导入')).toBeInTheDocument();
@@ -4852,6 +4897,7 @@ describe('App shell', () => {
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
     await user.selectOptions(screen.getByLabelText('期初产品类型'), 'cash');
+    await user.type(screen.getByLabelText('当前市值'), '5000');
 
     expect(screen.queryByLabelText('期初份额/数量')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
@@ -4950,6 +4996,7 @@ describe('App shell', () => {
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.type(screen.getByLabelText('期初份额/数量'), '100');
     await user.clear(screen.getByLabelText('当前市值'));
     await user.type(screen.getByLabelText('当前市值'), 'abc');
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
@@ -4964,6 +5011,7 @@ describe('App shell', () => {
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await fillOpeningPositionRequiredInputs(user);
     await user.clear(screen.getByLabelText('历史成本'));
     await user.type(screen.getByLabelText('历史成本'), 'abc');
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
@@ -4980,6 +5028,7 @@ describe('App shell', () => {
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
     expect(screen.queryAllByRole('option', { name: '默认基金账户' })).toHaveLength(0);
     expect((await screen.findAllByRole('option', { name: '请先创建账户' })).length).toBeGreaterThan(0);
+    await fillOpeningPositionRequiredInputs(user);
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
 
     expect(await screen.findByText('请先创建账户，再导入期初持仓')).toBeInTheDocument();
@@ -5818,6 +5867,7 @@ describe('App shell', () => {
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await fillOpeningPositionRequiredInputs(user);
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
     expect(await screen.findByText('期初持仓导入失败')).toBeInTheDocument();
 
@@ -5852,6 +5902,7 @@ describe('App shell', () => {
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await fillOpeningPositionRequiredInputs(user);
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
 
     expect(await screen.findByText('期初持仓导入失败：账户无效')).toBeInTheDocument();
@@ -5888,6 +5939,7 @@ describe('App shell', () => {
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await fillOpeningPositionRequiredInputs(user);
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
 
     expect(await screen.findByText(`期初持仓导入失败：${message}`)).toBeInTheDocument();
@@ -6091,6 +6143,19 @@ describe('App shell', () => {
     expect(await screen.findByText('Provider 刷新失败')).toBeInTheDocument();
   });
 });
+
+async function fillOpeningPositionRequiredInputs(
+  user: ReturnType<typeof userEvent.setup>,
+  values: { quantity?: string; marketValue?: string } = {}
+) {
+  const quantityInput = screen.queryByLabelText('期初份额/数量');
+  if (quantityInput) {
+    await user.clear(quantityInput);
+    await user.type(quantityInput, values.quantity ?? '100');
+  }
+  await user.clear(screen.getByLabelText('当前市值'));
+  await user.type(screen.getByLabelText('当前市值'), values.marketValue ?? '3000');
+}
 
 function mockFetch(options: {
   backups?: Array<{ id: string; createdAt: string; status: string }>;

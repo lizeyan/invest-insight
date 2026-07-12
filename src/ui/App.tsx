@@ -452,9 +452,10 @@ function Onboarding({
 }) {
   const [productName, setProductName] = useState('易方达沪深300ETF联接');
   const [openingDate, setOpeningDate] = useState(todayIsoDate);
-  const [openingQuantity, setOpeningQuantity] = useState('82410.55');
-  const [marketValue, setMarketValue] = useState('97511.36');
-  const [costBasis, setCostBasis] = useState('88000');
+  const [openingQuantity, setOpeningQuantity] = useState('');
+  const [openingUnitNetValue, setOpeningUnitNetValue] = useState('');
+  const [marketValue, setMarketValue] = useState('');
+  const [costBasis, setCostBasis] = useState('');
   const [openingAccountId, setOpeningAccountId] = useState('');
   const [openingProductKind, setOpeningProductKind] = useState<ProductKind>('off_exchange_fund');
   const [openingCurrency, setOpeningCurrency] = useState<'CNY' | 'USD'>('CNY');
@@ -501,7 +502,8 @@ function Onboarding({
     ? formatCurrencyAmount(parsedClosedProfitPreview, closedCurrency)
     : undefined;
   const scenarioSummaryLabel = onboardingScenarioLabel(onboardingScenario);
-  const currentMarketValuePreview = formatInputMoney(marketValue, openingCurrency);
+  const derivedMarketValue = deriveOpeningMarketValue(openingQuantity, openingUnitNetValue, marketValue, openingUsesQuantity);
+  const currentMarketValuePreview = formatInputMoney(derivedMarketValue === undefined ? marketValue : String(derivedMarketValue), openingCurrency);
   const currentCostBasisPreview = costBasis.trim() === '' ? '成本待补' : formatInputMoney(costBasis, openingCurrency);
   const onboardingBackupLabel = localBackups[0]?.createdAt ? `最近备份 ${formatBackupDateTime(localBackups[0].createdAt)}` : '尚无备份';
 
@@ -534,7 +536,6 @@ function Onboarding({
       setStatus('只知道当前市值：历史成本已留空，本次导入将标记 market_value_only。');
     }
     if (scenario === 'known_cost' && costBasis.trim() === '') {
-      setCostBasis('88000');
       setStatus('已持有且知道成本：请核对建账日市值和历史成本。');
     }
     if (scenario === 'batch') {
@@ -548,7 +549,8 @@ function Onboarding({
   async function importOpeningPosition() {
     const productId = slugify(productName);
     const parsedOpeningQuantity = !openingUsesQuantity || openingQuantity.trim() === '' ? undefined : Number(openingQuantity);
-    const parsedMarketValue = Number(marketValue);
+    const parsedOpeningUnitNetValue = !openingUsesQuantity || openingUnitNetValue.trim() === '' ? undefined : Number(openingUnitNetValue);
+    const parsedMarketValue = derivedMarketValue ?? Number(marketValue);
     const parsedCostBasis = openingUsesCostBasis ? (costBasis.trim() === '' ? undefined : Number(costBasis)) : parsedMarketValue;
     if (!isValidIsoDate(openingDate)) {
       setStatus('请输入有效建账日期');
@@ -556,6 +558,10 @@ function Onboarding({
     }
     if (openingUsesQuantity && (parsedOpeningQuantity === undefined || !Number.isFinite(parsedOpeningQuantity) || parsedOpeningQuantity <= 0)) {
       setStatus('请输入有效期初份额/数量');
+      return;
+    }
+    if (parsedOpeningUnitNetValue !== undefined && (!Number.isFinite(parsedOpeningUnitNetValue) || parsedOpeningUnitNetValue <= 0)) {
+      setStatus('请输入有效期初单位净值，或留空只填写当前市值');
       return;
     }
     if (!Number.isFinite(parsedMarketValue) || parsedMarketValue <= 0) {
@@ -864,6 +870,12 @@ function Onboarding({
             <label>
               期初份额/数量
               <input value={openingQuantity} onChange={(event) => setOpeningQuantity(event.target.value)} />
+            </label>
+          )}
+          {openingUsesQuantity && (
+            <label>
+              期初单位净值
+              <input value={openingUnitNetValue} onChange={(event) => setOpeningUnitNetValue(event.target.value)} />
             </label>
           )}
           <label>
@@ -3897,8 +3909,23 @@ function formatInvestmentAmount(value: number, currency: string | undefined): st
 }
 
 function formatInputMoney(value: string, currency: 'CNY' | 'USD'): string {
+  if (value.trim() === '') {
+    return '-';
+  }
   const parsed = Number(value);
   return Number.isFinite(parsed) ? formatInvestmentAmount(parsed, currency) : '-';
+}
+
+function deriveOpeningMarketValue(quantity: string, unitNetValue: string, marketValue: string, usesQuantity: boolean): number | undefined {
+  if (!usesQuantity || marketValue.trim() !== '') {
+    return undefined;
+  }
+  const parsedQuantity = Number(quantity);
+  const parsedUnitNetValue = Number(unitNetValue);
+  if (!Number.isFinite(parsedQuantity) || parsedQuantity <= 0 || !Number.isFinite(parsedUnitNetValue) || parsedUnitNetValue <= 0) {
+    return undefined;
+  }
+  return roundMoney(parsedQuantity * parsedUnitNetValue);
 }
 
 function formatMaybeInvestmentAmount(value: number | undefined, currency: string | undefined): string {
