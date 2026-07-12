@@ -2464,6 +2464,65 @@ describe('App shell', () => {
     expect(screen.getByLabelText('数据源工作区')).toHaveClass('sourceWorkbench');
   });
 
+  it('shows product valuation acquisition tasks on the data-source page', async () => {
+    mockFetch({
+      products: [
+        { id: 'stock-001', accountId: 'broker', name: '招商银行', kind: 'stock', currency: 'CNY', status: 'open', code: '600036', market: 'SSE', valuationSource: 'auto', providerSymbol: 'SSE:600036' },
+        { id: 'wealth-001', accountId: 'fund-account', name: '银行理财', kind: 'bank_wealth', currency: 'CNY', status: 'open', code: '103554', market: 'BANK_MANUAL', valuationSource: 'manual' },
+        { id: 'closed-fund', accountId: 'fund-account', name: '已赎回基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'closed', code: '110020', market: 'CN_FUND', valuationSource: 'auto', providerSymbol: 'CN_FUND:110020' }
+      ],
+      productValuationPoints: [
+        { id: 'stock-001:2026-04-04', productId: 'stock-001', date: '2026-04-04', unitValue: 29.5, marketValue: 2950, currency: 'CNY', source: 'fixture', fallback: false },
+        { id: 'stock-001:2026-07-12', productId: 'stock-001', date: '2026-07-12', unitValue: 32.5, marketValue: 3250, currency: 'CNY', source: 'fixture', fallback: false },
+        { id: 'stock-001:2026-07-12:z', productId: 'stock-001', date: '2026-07-12', unitValue: 33.5, marketValue: 3350, currency: 'CNY', source: 'fixture-late', fallback: false },
+        { id: 'wealth-001:2026-07-12', productId: 'wealth-001', date: '2026-07-12', unitValue: 1.2, marketValue: 1200, currency: 'CNY', source: 'manual carry-forward', fallback: true }
+      ],
+      jobs: [
+        { id: 'product_valuation_refresh:2026-07-12T16:00:00.000Z', type: 'product_valuation_refresh', status: 'success', finishedAt: '2026-07-12T16:00:00.000Z', generatedRecords: 2, skippedRecords: 0 },
+        { id: 'product_valuation_refresh:z', type: 'product_valuation_refresh', status: 'success', finishedAt: '2026-07-12T16:00:00.000Z', generatedRecords: 3, skippedRecords: 1 },
+        { id: 'product_valuation_backfill:2026-07-12T16:00:00.000Z', type: 'product_valuation_backfill', status: 'success', finishedAt: '2026-07-12T16:00:00.000Z', generatedRecords: 100, skippedRecords: 0 }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '数据源' }));
+
+    const panel = await screen.findByLabelText('产品估值获取任务');
+    expect(panel).toHaveClass('productAcquisitionPanel');
+    expect(within(panel).getByText('产品估值 2/2 覆盖')).toBeInTheDocument();
+    expect(within(panel).getByText('自动 1 · 手动/沿用 1')).toBeInTheDocument();
+    expect(within(panel).getByText('招商银行 · 自动刷新 · SSE:600036')).toBeInTheDocument();
+    expect(within(panel).getByText('最近 2026-07-12 · 单位净值 33.5000 · 市值 ¥3,350.00')).toBeInTheDocument();
+    expect(within(panel).getByText('100天回补 3/100 · 2026-04-04 -> 2026-07-12')).toBeInTheDocument();
+    expect(within(panel).getByText('银行理财 · 手动/沿用 · BANK_MANUAL')).toBeInTheDocument();
+    expect(within(panel).getByText('最近 2026-07-12 · 单位净值 1.2000 · 市值 ¥1,200.00 · fallback')).toBeInTheDocument();
+    expect(within(panel).getByText('产品估值刷新：成功 · 最近运行 2026-07-12T16:00:00.000Z · 生成 3 · 跳过 1')).toBeInTheDocument();
+    expect(within(panel).getByText('产品估值回补：成功 · 最近运行 2026-07-12T16:00:00.000Z · 生成 100 · 跳过 0')).toBeInTheDocument();
+    expect(within(panel).queryByText('已赎回基金 · 自动刷新')).not.toBeInTheDocument();
+  });
+
+  it('shows an empty product acquisition state when there are no current holdings', async () => {
+    mockFetch({
+      products: [],
+      productValuationPoints: [],
+      jobs: [
+        { id: 'product-refresh-skipped', type: 'product_valuation_refresh', status: 'skipped' },
+        { id: 'product-refresh-success', type: 'product_valuation_refresh', status: 'success', finishedAt: '2026-07-12T16:00:00.000Z', generatedRecords: 0, skippedRecords: 0 }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '数据源' }));
+
+    const panel = await screen.findByLabelText('产品估值获取任务');
+    expect(within(panel).getByText('产品估值 0/0 覆盖')).toBeInTheDocument();
+    expect(within(panel).getByText('产品估值刷新：成功 · 最近运行 2026-07-12T16:00:00.000Z · 生成 0 · 跳过 0')).toBeInTheDocument();
+    expect(within(panel).getByText('产品估值回补：尚未运行')).toBeInTheDocument();
+    expect(within(panel).getByText('暂无持仓产品需要估值获取')).toBeInTheDocument();
+  });
+
   it('shows empty data-source workbench states before cache points or providers exist', async () => {
     mockFetch({ baselineDataPoints: [], providers: [] });
     const user = userEvent.setup();
@@ -7817,6 +7876,7 @@ function mockFetch(options: {
   products?: Array<{ id: string; accountId: string; name: string; kind?: string; currency: string; status: string; archived?: boolean; code?: string; market?: string; valuationSource?: string; providerSymbol?: string; feeRule?: string; feeRate?: number }>;
   accounts?: Array<{ id: string; name: string; type: string; baseCurrency: string; defaultFeeRule?: string; defaultFundFeeRule?: string; defaultFundFeeRate?: number; defaultStockFeeRule?: string; defaultStockFeeRate?: number }>;
   baselineDataPoints?: Array<{ id: string; kind: string; value: number; date: string; source: string; currency: string; fallback?: boolean }>;
+  productValuationPoints?: Array<{ id: string; productId: string; date: string; unitValue: number; marketValue: number; currency: string; source: string; fallback?: boolean }>;
   refreshedBaselineDataPoints?: Array<{ id: string; kind: string; value: number; date: string; source: string; currency: string; fallback?: boolean }>;
   providers?: Array<{ id: string; kind: string; name: string; enabled: boolean; envKeyName: string; notes: string }>;
   productMetadataByCode?: Record<string, { code: string; name: string; kind: string; market: string; valuationSource?: string }>;
@@ -7995,6 +8055,9 @@ function mockFetch(options: {
           }
         ]
       });
+    }
+    if (url.endsWith('/api/data-sources/product-valuations')) {
+      return response({ productValuationPoints: options.productValuationPoints ?? [] });
     }
     if (url.endsWith('/api/providers')) {
       return response({

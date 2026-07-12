@@ -4,8 +4,8 @@ import { createAnalyticsSnapshot, normalizeOpeningCostsForReturnScope, type Anal
 import type { AccountRecord, AccountType, AppDatabase, BaselineDataPointRecord, ProductKind, ProductMarket, ProductRecord, ProductStatus, ValuationSource } from './database';
 import { createBackupSnapshot, restoreBackupSnapshot } from './backups';
 import { createAnalysisSnapshot, createPdfReport } from './export';
-import { generateDueRecurringInvestments, listCurrentDataQualityIssues, listExportDataQualityIssues, refreshDataPoints, RefreshDataPointJobError, type BaselineProvider, type TradingCalendar } from './jobs';
-import { createRealBaselineProvider } from './providers';
+import { backfillProductValuations, generateDueRecurringInvestments, listCurrentDataQualityIssues, listExportDataQualityIssues, refreshDataPoints, RefreshDataPointJobError, type BaselineProvider, type ProductValuationProvider, type TradingCalendar } from './jobs';
+import { createRealBaselineProvider, createRealProductValuationProvider } from './providers';
 import type { RecurringPlanRecord } from './database';
 import { fxRatesFromBaselineDataPoints } from './fx';
 import { listEffectiveLedgerEvents, listEffectiveLedgerEventsByProduct } from './effective-ledger';
@@ -20,6 +20,7 @@ export interface ApiOptions {
   backupDirectory?: string;
   now?: () => string;
   baselineProvider?: BaselineProvider;
+  productValuationProvider?: ProductValuationProvider;
 }
 
 export function createApiHandler(database: AppDatabase, options: ApiOptions = {}): ApiHandler {
@@ -106,6 +107,10 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
 
     if (request.method === 'GET' && url.pathname === '/api/accounts') {
       return json({ accounts: database.accounts.list() });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/data-sources/product-valuations') {
+      return json({ productValuationPoints: database.productValuationPoints.list() });
     }
 
     if (request.method === 'POST' && url.pathname === '/api/accounts') {
@@ -302,6 +307,7 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
       if (duplicateStartingAnchor) {
         return json(invalidLedgerEvent('productId'), 400);
       }
+      let valuationBackfill: { inserted: number; skipped: number; error?: string } = { inserted: 0, skipped: 0 };
       try {
         database.transaction(() => {
           for (const product of body.products ?? []) {
@@ -314,7 +320,16 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
       } catch {
         return json({ error: 'opening_import_failed' }, 500);
       }
-      return json({ ok: true, inserted: body.events.length }, 201);
+      try {
+        valuationBackfill = await backfillProductValuations(database, options.productValuationProvider ?? createRealProductValuationProvider(), {
+          productIds: body.events.map((event) => event.productId).filter((productId): productId is string => productId !== undefined),
+          endDate: body.events.map((event) => event.date).sort().at(-1) ?? defaultDate,
+          now: now()
+        });
+      } catch (error) {
+        valuationBackfill = { inserted: 0, skipped: 0, error: error instanceof Error ? error.message : String(error) };
+      }
+      return json({ ok: true, inserted: body.events.length, valuationBackfill }, 201);
     }
 
     const productEventsMatch = url.pathname.match(/^\/api\/products\/([^/]+)\/ledger-events$/);
@@ -937,7 +952,7 @@ const ledgerProductEventTypes: LedgerEvent['type'][] = [
   'closed_position_summary'
 ];
 const openingImportEventTypes: LedgerEvent['type'][] = ['opening_position', 'closed_position_summary'];
-const dataQualityValues: DataQuality[] = ['exact_history', 'opening_cost_known', 'market_value_only', 'manual_estimate', 'reconciled_snapshot'];
+const dataQualityValues: DataQuality[] = ['exact_history', 'opening_cost_known', 'market_value_only', 'manual_estimate', 'provider_imported', 'reconciled_snapshot'];
 const positiveAmountEventTypes: LedgerEvent['type'][] = ['deposit', 'withdrawal', 'buy', 'sell', 'redeem'];
 const numericLedgerFields: Array<keyof Pick<LedgerEvent, 'amount' | 'quantity' | 'marketValue' | 'costBasis'>> = [
   'amount',

@@ -1,10 +1,24 @@
 import { calculateProductState } from '../shared/ledger';
 import type { LedgerEvent } from '../shared/ledger';
-import type { AppDatabase, BaselineDataPointRecord, DataQualityIssueRecord, JobRunRecord, RecurringPlanRecord } from './database';
+import type { AppDatabase, BaselineDataPointRecord, DataQualityIssueRecord, JobRunRecord, ProductRecord, ProductValuationPointRecord, RecurringPlanRecord } from './database';
 import { listEffectiveLedgerEvents } from './effective-ledger';
 
 export interface BaselineProvider {
   fetch(kind: BaselineDataPointRecord['kind'], date: string): Promise<BaselineDataPointRecord>;
+}
+
+export interface ProductValuationQuote {
+  productId: string;
+  date: string;
+  unitValue: number;
+  currency: ProductRecord['currency'];
+  source: string;
+  providerTimestamp: string;
+  fallback?: boolean;
+}
+
+export interface ProductValuationProvider {
+  fetch(product: ProductRecord, date: string): Promise<ProductValuationQuote>;
 }
 
 export class RefreshDataPointJobError extends Error {
@@ -50,6 +64,45 @@ export async function refreshMarketData(
   }
 ): Promise<{ inserted: number; skipped: number }> {
   return refreshDataPoints(database, provider, { ...options, kinds: ['SSE50_CLOSE', 'CSI300_CLOSE', 'SP500_CLOSE', 'NASDAQ100_CLOSE'], type: 'market_refresh' });
+}
+
+export async function refreshProductValuations(
+  database: AppDatabase,
+  provider: ProductValuationProvider,
+  options: {
+    dates: string[];
+    now: string;
+  }
+): Promise<{ inserted: number; skipped: number }> {
+  const products = database.products.listForRecordDetails().filter((product) => product.status === 'open' && product.archived !== true && product.kind !== 'cash');
+  return refreshProductValuationPoints(database, provider, {
+    dates: options.dates,
+    now: options.now,
+    products,
+    type: 'product_valuation_refresh',
+    writeProviderLedgerValuation: true
+  });
+}
+
+export async function backfillProductValuations(
+  database: AppDatabase,
+  provider: ProductValuationProvider,
+  options: {
+    productIds: string[];
+    endDate: string;
+    days?: number;
+    now: string;
+  }
+): Promise<{ inserted: number; skipped: number }> {
+  const productIds = new Set(options.productIds);
+  const products = database.products.listForRecordDetails().filter((product) => productIds.has(product.id) && product.kind !== 'cash');
+  return refreshProductValuationPoints(database, provider, {
+    dates: productBackfillDates(options.endDate, options.days ?? 100),
+    now: options.now,
+    products,
+    type: 'product_valuation_backfill',
+    writeProviderLedgerValuation: false
+  });
 }
 
 export async function refreshDataPoints(
@@ -103,6 +156,135 @@ export async function refreshDataPoints(
   });
 
   return { inserted, skipped };
+}
+
+async function refreshProductValuationPoints(
+  database: AppDatabase,
+  provider: ProductValuationProvider,
+  options: {
+    dates: string[];
+    now: string;
+    products: ProductRecord[];
+    type: Extract<JobRunRecord['type'], 'product_valuation_refresh' | 'product_valuation_backfill'>;
+    writeProviderLedgerValuation: boolean;
+  }
+): Promise<{ inserted: number; skipped: number }> {
+  const allEvents = listEffectiveLedgerEvents(database);
+  let inserted = 0;
+  let skipped = 0;
+
+  for (const product of options.products) {
+    for (const date of options.dates) {
+      const id = `${product.id}:${date}`;
+      if (database.productValuationPoints.exists(id)) {
+        skipped += 1;
+        continue;
+      }
+      const point = await createProductValuationPoint(product, date, allEvents, provider);
+      if (point === undefined) {
+        skipped += 1;
+        continue;
+      }
+      database.productValuationPoints.save(point);
+      inserted += 1;
+      if (options.writeProviderLedgerValuation && !point.fallback && providerLedgerValuationAllowed(product.id, date, allEvents)) {
+        database.ledgerEvents.save({
+          id: `provider-valuation:${product.id}:${date}`,
+          date,
+          type: 'valuation',
+          accountId: product.accountId,
+          productId: product.id,
+          currency: product.currency,
+          marketValue: point.marketValue,
+          dataQuality: 'provider_imported',
+          reason: `${point.source} 自动刷新`
+        });
+      }
+    }
+  }
+
+  database.jobRuns.save({
+    id: `${options.type}:${options.now}`,
+    type: options.type,
+    status: 'success',
+    startedAt: options.now,
+    finishedAt: options.now,
+    generatedRecords: inserted,
+    skippedRecords: skipped
+  });
+
+  return { inserted, skipped };
+}
+
+async function createProductValuationPoint(
+  product: ProductRecord,
+  date: string,
+  allEvents: ReturnType<typeof listEffectiveLedgerEvents>,
+  provider: ProductValuationProvider
+): Promise<ProductValuationPointRecord | undefined> {
+  const eventsToDate = allEvents.filter((event) => event.date <= date);
+  const state = calculateProductState(product.id, eventsToDate, []);
+  const fallbackState = fallbackProductState(product, allEvents, date);
+  const quantity = state.hasOpeningPosition ? state.quantity : fallbackState.quantity;
+  const baseMarketValue = state.hasOpeningPosition ? state.marketValue : fallbackState.marketValue;
+  if (quantity <= 0 && baseMarketValue <= 0) {
+    return undefined;
+  }
+  if (productSupportsExternalValuation(product)) {
+    const quote = await provider.fetch(product, date);
+    const marketValue = quantity > 0 ? roundJobMoney(quote.unitValue * quantity) : roundJobMoney(baseMarketValue);
+    return {
+      id: `${product.id}:${date}`,
+      productId: product.id,
+      date,
+      unitValue: roundJobQuantity(quote.unitValue),
+      marketValue,
+      currency: product.currency,
+      source: quote.source,
+      providerTimestamp: quote.providerTimestamp,
+      fallback: quote.fallback === true
+    };
+  }
+  const unitValue = quantity > 0 ? baseMarketValue / quantity : baseMarketValue;
+  return {
+    id: `${product.id}:${date}`,
+    productId: product.id,
+    date,
+    unitValue: roundJobQuantity(unitValue),
+    marketValue: roundJobMoney(baseMarketValue),
+    currency: product.currency,
+    source: 'manual carry-forward',
+    providerTimestamp: `${date}T00:00:00.000Z`,
+    fallback: true
+  };
+}
+
+function fallbackProductState(product: ProductRecord, allEvents: ReturnType<typeof listEffectiveLedgerEvents>, date: string): { quantity: number; marketValue: number } {
+  const productEvents = allEvents.filter((event) => event.productId === product.id);
+  const firstAnchor = productEvents.find((event) => (event.type === 'opening_position' || event.type === 'position_reconciliation') && event.marketValue !== undefined);
+  const latestAnchor = [...productEvents].reverse().find((event) => event.date <= date && (event.type === 'opening_position' || event.type === 'position_reconciliation' || event.type === 'valuation') && event.marketValue !== undefined);
+  const anchor = latestAnchor ?? firstAnchor;
+  return {
+    quantity: anchor?.quantity ?? 0,
+    marketValue: anchor?.marketValue ?? 0
+  };
+}
+
+function productSupportsExternalValuation(product: ProductRecord): boolean {
+  return product.valuationSource === 'auto' && product.providerSymbol !== undefined && product.market !== 'BANK_MANUAL' && product.market !== 'MANUAL';
+}
+
+function providerLedgerValuationAllowed(productId: string, date: string, allEvents: ReturnType<typeof listEffectiveLedgerEvents>): boolean {
+  return !allEvents.some(
+    (event) =>
+      event.productId === productId &&
+      event.date === date &&
+      (event.type === 'opening_position' || event.type === 'buy' || event.type === 'sell' || event.type === 'redeem' || event.type === 'position_reconciliation' || event.type === 'valuation')
+  );
+}
+
+function productBackfillDates(endDate: string, days: number): string[] {
+  return Array.from({ length: days }, (_, index) => daysBefore(endDate, days - 1 - index));
 }
 
 export function scanDataQualityIssues(
@@ -601,6 +783,10 @@ function fxCashEventOrder(event: LedgerEvent, cashProductIds: Set<string>): numb
 
 function roundJobMoney(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function roundJobQuantity(value: number): number {
+  return Math.round((value + Number.EPSILON) * 1_000_000) / 1_000_000;
 }
 
 function daysBefore(date: string, days: number): string {

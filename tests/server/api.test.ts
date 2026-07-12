@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApiHandler } from '../../src/server/api';
 import { createAppDatabase, type AppDatabase } from '../../src/server/database';
+import type { ProductValuationProvider } from '../../src/server/jobs';
 import { calculatePortfolioTwr, calculatePortfolioXirr } from '../../src/server/portfolio-metrics';
 
 let database: AppDatabase | undefined;
@@ -29,6 +30,220 @@ describe('local API handler', () => {
 
     expect(missing.status).toBe(404);
     await expect(missing.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  it('backfills one hundred product valuation points after opening-position import without creating historical ledger valuations', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' });
+    const provider: ProductValuationProvider = {
+      async fetch(product, date) {
+        const day = Number(date.slice(-2));
+        return {
+          productId: product.id,
+          date,
+          unitValue: 1 + day / 1000,
+          currency: product.currency,
+          source: 'fixture-product-provider',
+          providerTimestamp: `${date}T15:00:00.000Z`,
+          fallback: false
+        };
+      }
+    };
+    const api = createApiHandler(database, {
+      now: () => '2026-07-12T16:00:00.000Z',
+      productValuationProvider: provider
+    });
+
+    const response = await api(
+      jsonRequest('http://127.0.0.1/api/onboarding/opening-positions', {
+        products: [
+          {
+            id: 'new-fund',
+            accountId: 'fund-account',
+            name: '新导入基金',
+            kind: 'off_exchange_fund',
+            currency: 'CNY',
+            status: 'open',
+            code: '110020',
+            market: 'CN_FUND',
+            valuationSource: 'auto',
+            providerSymbol: 'CN_FUND:110020'
+          }
+        ],
+        events: [
+          {
+            id: 'open-new-fund',
+            date: '2026-07-12',
+            type: 'opening_position',
+            accountId: 'fund-account',
+            productId: 'new-fund',
+            currency: 'CNY',
+            quantity: 100,
+            marketValue: 120,
+            costBasis: 100,
+            dataQuality: 'opening_cost_known'
+          }
+        ]
+      })
+    );
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      ok: true,
+      inserted: 1,
+      valuationBackfill: { inserted: 100, skipped: 0 }
+    });
+    const points = database.productValuationPoints.list('new-fund');
+    expect(points).toHaveLength(100);
+    expect(points[0]).toMatchObject({ productId: 'new-fund', date: '2026-04-04', marketValue: 100.4 });
+    expect(points[99]).toMatchObject({ productId: 'new-fund', date: '2026-07-12', marketValue: 101.2 });
+    expect(database.ledgerEvents.listByProduct('new-fund')).toMatchObject([
+      { id: 'open-new-fund', type: 'opening_position' }
+    ]);
+  });
+
+  it('returns product valuation cache points and reports non-blocking backfill errors', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' });
+    database.products.save({
+      id: 'existing-fund',
+      accountId: 'fund-account',
+      name: '已有基金',
+      kind: 'off_exchange_fund',
+      currency: 'CNY',
+      status: 'open'
+    });
+    database.productValuationPoints.save({
+      id: 'existing-fund:2026-07-12',
+      productId: 'existing-fund',
+      date: '2026-07-12',
+      unitValue: 1.2,
+      marketValue: 1200,
+      currency: 'CNY',
+      source: 'fixture',
+      providerTimestamp: '2026-07-12T15:00:00.000Z',
+      fallback: false
+    });
+    const api = createApiHandler(database, {
+      now: () => '2026-07-12T16:00:00.000Z',
+      productValuationProvider: {
+        async fetch() {
+          throw new Error('valuation provider unavailable');
+        }
+      }
+    });
+
+    await expect(api(new Request('http://127.0.0.1/api/data-sources/product-valuations')).then((response) => response.json())).resolves.toEqual({
+      productValuationPoints: [
+        {
+          id: 'existing-fund:2026-07-12',
+          productId: 'existing-fund',
+          date: '2026-07-12',
+          unitValue: 1.2,
+          marketValue: 1200,
+          currency: 'CNY',
+          source: 'fixture',
+          providerTimestamp: '2026-07-12T15:00:00.000Z',
+          fallback: false
+        }
+      ]
+    });
+    const response = await api(
+      jsonRequest('http://127.0.0.1/api/onboarding/opening-positions', {
+        products: [
+          {
+            id: 'new-stock',
+            accountId: 'fund-account',
+            name: '新股票',
+            kind: 'stock',
+            currency: 'CNY',
+            status: 'open',
+            code: '600036',
+            market: 'SSE',
+            valuationSource: 'auto',
+            providerSymbol: 'SSE:600036'
+          }
+        ],
+        events: [
+          {
+            id: 'open-new-stock',
+            date: '2026-07-12',
+            type: 'opening_position',
+            accountId: 'fund-account',
+            productId: 'new-stock',
+            currency: 'CNY',
+            quantity: 100,
+            marketValue: 120,
+            costBasis: 100,
+            dataQuality: 'opening_cost_known'
+          }
+        ]
+      })
+    );
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      ok: true,
+      valuationBackfill: { inserted: 0, skipped: 0, error: 'valuation provider unavailable' }
+    });
+  });
+
+  it('reports non-Error valuation backfill failures and handles empty import batches', async () => {
+    database = createAppDatabase(':memory:');
+    const api = createApiHandler(database, {
+      now: () => '2026-07-12T16:00:00.000Z',
+      productValuationProvider: {
+        async fetch() {
+          throw 'string provider failure';
+        }
+      }
+    });
+
+    const response = await api(jsonRequest('http://127.0.0.1/api/onboarding/opening-positions', { events: [] }));
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toEqual({
+      ok: true,
+      inserted: 0,
+      valuationBackfill: { inserted: 0, skipped: 0 }
+    });
+
+    database.accounts.save({ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' });
+    const failedBackfillResponse = await api(
+      jsonRequest('http://127.0.0.1/api/onboarding/opening-positions', {
+        products: [
+          {
+            id: 'string-failure-product',
+            accountId: 'fund-account',
+            name: '异常产品',
+            kind: 'stock',
+            currency: 'CNY',
+            status: 'open',
+            code: '600036',
+            market: 'SSE',
+            valuationSource: 'auto',
+            providerSymbol: 'SSE:600036'
+          }
+        ],
+        events: [
+          {
+            id: 'open-string-failure-product',
+            date: '2026-07-12',
+            type: 'opening_position',
+            accountId: 'fund-account',
+            productId: 'string-failure-product',
+            currency: 'CNY',
+            quantity: 100,
+            marketValue: 1000
+          }
+        ]
+      })
+    );
+
+    expect(failedBackfillResponse.status).toBe(201);
+    await expect(failedBackfillResponse.json()).resolves.toMatchObject({
+      valuationBackfill: { inserted: 0, skipped: 0, error: 'string provider failure' }
+    });
   });
 
   it('returns portfolio summary with next actions and data-quality issues', async () => {

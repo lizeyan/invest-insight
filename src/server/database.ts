@@ -68,9 +68,21 @@ export interface BaselineDataPointRecord {
   fallback: boolean;
 }
 
+export interface ProductValuationPointRecord {
+  id: string;
+  productId: string;
+  date: string;
+  unitValue: number;
+  marketValue: number;
+  currency: Currency;
+  source: string;
+  providerTimestamp: string;
+  fallback: boolean;
+}
+
 export interface JobRunRecord {
   id: string;
-  type: 'baseline_data_refresh' | 'data_quality_scan' | 'fx_refresh' | 'market_refresh' | 'recurring_investment_generation';
+  type: 'baseline_data_refresh' | 'data_quality_scan' | 'fx_refresh' | 'market_refresh' | 'product_valuation_refresh' | 'product_valuation_backfill' | 'recurring_investment_generation';
   status: 'success' | 'failed' | 'skipped';
   startedAt: string;
   finishedAt: string;
@@ -139,6 +151,11 @@ export interface AppDatabase {
     save(record: BaselineDataPointRecord): void;
     exists(id: string): boolean;
     list(kind?: BaselineDataPointRecord['kind']): BaselineDataPointRecord[];
+  };
+  productValuationPoints: {
+    save(record: ProductValuationPointRecord): void;
+    exists(id: string): boolean;
+    list(productId?: string): ProductValuationPointRecord[];
   };
   jobRuns: {
     save(record: JobRunRecord): void;
@@ -245,6 +262,18 @@ interface BaselineDataPointRow {
   fallback: 0 | 1;
 }
 
+interface ProductValuationPointRow {
+  id: string;
+  product_id: string;
+  date: string;
+  unit_value: number;
+  market_value: number;
+  currency: Currency;
+  source: string;
+  provider_timestamp: string;
+  fallback: 0 | 1;
+}
+
 interface JobRunRow {
   id: string;
   type: JobRunRecord['type'];
@@ -305,6 +334,7 @@ export function createAppDatabase(path: string): AppDatabase {
     dataQualityIssues: createDataQualityIssueRepository(database),
     backups: createBackupRepository(database),
     baselineDataPoints: createBaselineDataPointRepository(database),
+    productValuationPoints: createProductValuationPointRepository(database),
     jobRuns: createJobRunRepository(database),
     revisions: createRevisionRepository(database),
     pendingEntries: createPendingEntryRepository(database),
@@ -404,6 +434,18 @@ function migrate(database: DatabaseSync): void {
       date TEXT NOT NULL,
       value REAL NOT NULL,
       currency TEXT NOT NULL,
+      provider_timestamp TEXT NOT NULL,
+      fallback INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS product_valuation_points (
+      id TEXT PRIMARY KEY,
+      product_id TEXT NOT NULL REFERENCES products(id),
+      date TEXT NOT NULL,
+      unit_value REAL NOT NULL,
+      market_value REAL NOT NULL,
+      currency TEXT NOT NULL,
+      source TEXT NOT NULL,
       provider_timestamp TEXT NOT NULL,
       fallback INTEGER NOT NULL
     );
@@ -864,6 +906,60 @@ function createBaselineDataPointRepository(database: DatabaseSync): AppDatabase[
   };
 }
 
+function createProductValuationPointRepository(database: DatabaseSync): AppDatabase['productValuationPoints'] {
+  return {
+    save(record) {
+      database
+        .prepare(
+          `INSERT INTO product_valuation_points (
+             id, product_id, date, unit_value, market_value, currency, source, provider_timestamp, fallback
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             product_id = excluded.product_id,
+             date = excluded.date,
+             unit_value = excluded.unit_value,
+             market_value = excluded.market_value,
+             currency = excluded.currency,
+             source = excluded.source,
+             provider_timestamp = excluded.provider_timestamp,
+             fallback = excluded.fallback`
+        )
+        .run(
+          record.id,
+          record.productId,
+          record.date,
+          record.unitValue,
+          record.marketValue,
+          record.currency,
+          record.source,
+          record.providerTimestamp,
+          record.fallback ? 1 : 0
+        );
+    },
+    exists(id) {
+      const row = database.prepare('SELECT 1 AS found FROM product_valuation_points WHERE id = ?').get(id);
+      return row !== undefined;
+    },
+    list(productId) {
+      const query = productId
+        ? database.prepare(
+            `SELECT id, product_id, date, unit_value, market_value, currency, source, provider_timestamp, fallback
+             FROM product_valuation_points
+             WHERE product_id = ?
+             ORDER BY date, id`
+          )
+        : database.prepare(
+            `SELECT id, product_id, date, unit_value, market_value, currency, source, provider_timestamp, fallback
+             FROM product_valuation_points
+             ORDER BY product_id, date, id`
+          );
+      const rows = productId ? query.all(productId) : query.all();
+      return rows.map((row) => mapProductValuationPoint(asRow<ProductValuationPointRow>(row)));
+    }
+  };
+}
+
 function createJobRunRepository(database: DatabaseSync): AppDatabase['jobRuns'] {
   return {
     save(record) {
@@ -1148,6 +1244,20 @@ function mapBaselineDataPoint(row: BaselineDataPointRow): BaselineDataPointRecor
     date: row.date,
     value: row.value,
     currency: row.currency,
+    providerTimestamp: row.provider_timestamp,
+    fallback: row.fallback === 1
+  };
+}
+
+function mapProductValuationPoint(row: ProductValuationPointRow): ProductValuationPointRecord {
+  return {
+    id: row.id,
+    productId: row.product_id,
+    date: row.date,
+    unitValue: row.unit_value,
+    marketValue: row.market_value,
+    currency: row.currency,
+    source: row.source,
     providerTimestamp: row.provider_timestamp,
     fallback: row.fallback === 1
   };

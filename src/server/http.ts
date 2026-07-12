@@ -1,8 +1,8 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import { createApiHandler, type ApiOptions } from './api';
 import { createAppDatabase, type AppDatabase } from './database';
-import { createRealBaselineProvider } from './providers';
-import { generateDueRecurringInvestments, refreshBaselineData, refreshFxRates, refreshMarketData, RefreshDataPointJobError, scanDataQualityIssues, type BaselineProvider } from './jobs';
+import { createRealBaselineProvider, createRealProductValuationProvider } from './providers';
+import { generateDueRecurringInvestments, refreshBaselineData, refreshFxRates, refreshMarketData, refreshProductValuations, RefreshDataPointJobError, scanDataQualityIssues, type BaselineProvider } from './jobs';
 
 export interface NodeServerOptions extends ApiOptions {
   port: number;
@@ -236,8 +236,10 @@ export async function runStartupJobs(
 ): Promise<void> {
   const date = options.now.slice(0, 10);
   const provider = options.baselineProvider ?? createRealBaselineProvider();
+  const productValuationProvider = createRealProductValuationProvider();
   await runStartupRefreshJob(db, options.now, 'fx_refresh', () => refreshFxRates(db, provider, { dates: [date], now: options.now }));
   await runStartupRefreshJob(db, options.now, 'market_refresh', () => refreshMarketData(db, provider, { dates: [date], now: options.now }));
+  await runStartupRefreshJob(db, options.now, 'product_valuation_refresh', () => refreshProductValuations(db, productValuationProvider, { dates: [date], now: options.now }));
   await runStartupRefreshJob(db, options.now, 'baseline_data_refresh', () =>
     refreshBaselineData(db, provider, { kinds: ['CN_SAVINGS_BOND_5Y'], dates: [date], now: options.now })
   );
@@ -248,7 +250,7 @@ export async function runStartupJobs(
 async function runStartupRefreshJob(
   db: AppDatabase,
   now: string,
-  type: 'fx_refresh' | 'market_refresh' | 'baseline_data_refresh',
+  type: 'fx_refresh' | 'market_refresh' | 'product_valuation_refresh' | 'baseline_data_refresh',
   run: () => Promise<{ inserted: number; skipped: number }>
 ): Promise<void> {
   try {

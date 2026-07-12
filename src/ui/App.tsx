@@ -113,6 +113,17 @@ interface BaselineDataPoint {
   fallback?: boolean;
 }
 
+interface ProductValuationDataPoint {
+  id: string;
+  productId: string;
+  date: string;
+  unitValue: number;
+  marketValue: number;
+  currency: string;
+  source: string;
+  fallback?: boolean;
+}
+
 interface JobRun {
   id: string;
   type: string;
@@ -128,6 +139,8 @@ const jobRunLabels: Record<string, string> = {
   data_quality_scan: '数据质量扫描',
   fx_refresh: '汇率刷新',
   market_refresh: '行情刷新',
+  product_valuation_backfill: '产品估值回补',
+  product_valuation_refresh: '产品估值刷新',
   recurring_investment_generation: '定投生成'
 };
 
@@ -311,6 +324,7 @@ export function App() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [baselineDataPoints, setBaselineDataPoints] = useState<BaselineDataPoint[]>([]);
+  const [productValuationPoints, setProductValuationPoints] = useState<ProductValuationDataPoint[]>([]);
   const [jobs, setJobs] = useState<JobRun[]>([]);
   const [backups, setBackups] = useState<BackupSnapshot[]>([]);
   const [pendingEntries, setPendingEntries] = useState<PendingEntry[]>([]);
@@ -337,6 +351,7 @@ export function App() {
         accountsResponse,
         productsResponse,
         pointsResponse,
+        productValuationPointsResponse,
         jobsResponse,
         backupsResponse,
         pendingResponse,
@@ -350,6 +365,7 @@ export function App() {
         fetch('/api/accounts'),
         fetch('/api/products'),
         fetch('/api/data-sources/baseline-points'),
+        fetch('/api/data-sources/product-valuations'),
         fetch('/api/jobs'),
         fetch('/api/backups'),
         fetch('/api/pending-entries'),
@@ -363,6 +379,7 @@ export function App() {
       const accountsJson = (await accountsResponse.json()) as { accounts: Account[] };
       const productsJson = (await productsResponse.json()) as { products: Product[] };
       const pointsJson = (await pointsResponse.json()) as { baselineDataPoints: BaselineDataPoint[] };
+      const productValuationPointsJson = await jsonOr<{ productValuationPoints: ProductValuationDataPoint[] }>(productValuationPointsResponse, { productValuationPoints: [] });
       const jobsJson = (await jobsResponse.json()) as { jobs: JobRun[] };
       const backupsJson = (await backupsResponse.json()) as { backups: BackupSnapshot[] };
       const pendingJson = (await pendingResponse.json()) as { pendingEntries: PendingEntry[] };
@@ -376,6 +393,7 @@ export function App() {
         setAccounts(accountsJson.accounts);
         setProducts(sortProductsForRecordDetails(productsJson.products));
         setBaselineDataPoints(pointsJson.baselineDataPoints);
+        setProductValuationPoints(productValuationPointsJson.productValuationPoints);
         setJobs(jobsJson.jobs);
         setBackups(backupsJson.backups);
         setPendingEntries(pendingJson.pendingEntries);
@@ -470,7 +488,7 @@ export function App() {
       )}
       {page === 'records' && <Records products={products} backups={backups} focus={recordFocus} onDataChanged={() => setReloadToken((token) => token + 1)} onStartOnboarding={() => setPage('onboarding')} onStartQuickRecord={startQuickProductRecord} />}
       {page === 'analysis' && <Analysis accounts={accounts} ranking={ranking} baselines={baselines} timeSeries={timeSeries} chartSeries={chartSeries} qualityIssues={qualityIssues} acceptedRiskCount={acceptedRiskCount} asOfDate={asOfDate} onRankingChanged={setRanking} onBaselinesChanged={setBaselines} onTimeSeriesChanged={setTimeSeries} onChartSeriesChanged={setChartSeries} onDataChanged={markDataChanged} />}
-      {page === 'sources' && <Sources baselineDataPoints={baselineDataPoints} providers={providers} asOfDate={asOfDate} onBaselineDataPointsChanged={setBaselineDataPoints} onProvidersChanged={setProviders} />}
+      {page === 'sources' && <Sources baselineDataPoints={baselineDataPoints} productValuationPoints={productValuationPoints} products={products} jobs={jobs} providers={providers} asOfDate={asOfDate} onBaselineDataPointsChanged={setBaselineDataPoints} onProvidersChanged={setProviders} />}
       {page === 'jobs' && (
         <Jobs
           jobs={jobs}
@@ -2353,6 +2371,57 @@ function createDataSourceTrends(points: BaselineDataPoint[]): Array<{
       };
     })
     .sort((a, b) => a.kind.localeCompare(b.kind));
+}
+
+interface ProductAcquisitionTask {
+  product: Product;
+  mode: 'auto' | 'fallback';
+  points: ProductValuationDataPoint[];
+  latestPoint?: ProductValuationDataPoint;
+  backfillStart?: string;
+  backfillEnd?: string;
+}
+
+function createProductAcquisitionTasks(products: Product[], points: ProductValuationDataPoint[], asOfDate: string): ProductAcquisitionTask[] {
+  return products
+    .filter((product) => product.status === 'open' && product.archived !== true && product.kind !== 'cash')
+    .map((product) => {
+      const productPoints = points.filter((point) => point.productId === product.id).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+      const recentPoints = productPoints.filter((point) => point.date >= daysBeforeUi(asOfDate, 99) && point.date <= asOfDate);
+      return {
+        product,
+        mode: product.valuationSource === 'auto' && product.providerSymbol !== undefined ? 'auto' : 'fallback',
+        points: recentPoints,
+        latestPoint: productPoints[productPoints.length - 1],
+        backfillStart: recentPoints[0]?.date,
+        backfillEnd: recentPoints[recentPoints.length - 1]?.date
+      };
+    });
+}
+
+function productAcquisitionLatestText(task: ProductAcquisitionTask): string {
+  const point = task.latestPoint;
+  if (point === undefined) {
+    return '最近 - · 等待后台任务生成净值/市值点';
+  }
+  return `最近 ${point.date} · 单位净值 ${formatMaybeUnitValue(point.unitValue)} · 市值 ${formatInvestmentAmount(point.marketValue, point.currency)}${fallbackSuffix(point.fallback)}`;
+}
+
+function productAcquisitionBackfillText(task: ProductAcquisitionTask): string {
+  if (task.points.length === 0) {
+    return '100天回补 0/100 · 等待初始化回补或下次刷新';
+  }
+  return `100天回补 ${task.points.length}/100 · ${task.backfillStart} -> ${task.backfillEnd}`;
+}
+
+function latestJobByType(jobs: JobRun[], type: string): JobRun | undefined {
+  return [...jobs].filter((job) => job.type === type).sort((a, b) => (a.finishedAt ?? '').localeCompare(b.finishedAt ?? '') || a.id.localeCompare(b.id)).at(-1);
+}
+
+function daysBeforeUi(date: string, days: number): string {
+  const value = new Date(`${date}T00:00:00.000Z`);
+  value.setUTCDate(value.getUTCDate() - days);
+  return value.toISOString().slice(0, 10);
 }
 
 function upsertById<T extends { id: string }>(currentItems: T[], nextItems: T[]): T[] {
@@ -4320,12 +4389,18 @@ function Analysis({
 
 function Sources({
   baselineDataPoints,
+  productValuationPoints,
+  products,
+  jobs,
   providers,
   asOfDate,
   onBaselineDataPointsChanged,
   onProvidersChanged
 }: {
   baselineDataPoints: BaselineDataPoint[];
+  productValuationPoints: ProductValuationDataPoint[];
+  products: Product[];
+  jobs: JobRun[];
   providers: ProviderConfig[];
   asOfDate: string;
   onBaselineDataPointsChanged: (points: BaselineDataPoint[]) => void;
@@ -4338,6 +4413,12 @@ function Sources({
     ? baselineDataPoints
     : baselineDataPoints.filter((point) => point.kind === selectedSourceKind);
   const dataSourceTrends = createDataSourceTrends(filteredBaselineDataPoints);
+  const productAcquisitionTasks = createProductAcquisitionTasks(products, productValuationPoints, asOfDate);
+  const autoAcquisitionCount = productAcquisitionTasks.filter((task) => task.mode === 'auto').length;
+  const fallbackAcquisitionCount = productAcquisitionTasks.filter((task) => task.mode === 'fallback').length;
+  const coveredAcquisitionCount = productAcquisitionTasks.filter((task) => task.latestPoint !== undefined).length;
+  const latestProductRefreshJob = latestJobByType(jobs, 'product_valuation_refresh');
+  const latestProductBackfillJob = latestJobByType(jobs, 'product_valuation_backfill');
 
   async function enableProvider(provider: ProviderConfig) {
     const updated = { ...provider, enabled: true };
@@ -4420,6 +4501,12 @@ function Sources({
           <strong>待配置 {providersMissingEnv.length} 项</strong>
           <small>{providersMissingEnv.length === 0 ? '暂无阻塞' : providersMissingEnv.map((provider) => provider.envKeyName).join('，')}</small>
         </article>
+        <article className="sourceSummaryLane product" aria-label="产品估值状态" title="当前持仓产品的净值/市值获取覆盖情况。">
+          <Activity aria-hidden="true" />
+          <span>产品估值</span>
+          <strong>产品估值 {coveredAcquisitionCount}/{productAcquisitionTasks.length} 覆盖</strong>
+          <small>自动 {autoAcquisitionCount} · 手动/沿用 {fallbackAcquisitionCount}</small>
+        </article>
       </section>
       <section className="panel sourceSelectorPanel">
         <label>
@@ -4445,6 +4532,44 @@ function Sources({
               <DataSourceSparkline trend={trend} />
             </article>
           ))}
+        </div>
+      </section>
+      <section className="panel productAcquisitionPanel" aria-label="产品估值获取任务">
+        <header className="panelHeader">
+          <h2>产品净值/市值获取任务</h2>
+          <span>每日刷新 + 100天回补</span>
+        </header>
+        <div className="summaryStrip">
+          <article>
+            <span>覆盖情况</span>
+            <strong>产品估值 {coveredAcquisitionCount}/{productAcquisitionTasks.length} 覆盖</strong>
+            <small>自动 {autoAcquisitionCount} · 手动/沿用 {fallbackAcquisitionCount}</small>
+          </article>
+          <article>
+            <span>最近刷新</span>
+            <strong>{latestProductRefreshJob ? `产品估值刷新：${jobRunDetail(latestProductRefreshJob)}` : '产品估值刷新：尚未运行'}</strong>
+            <small>写入当前持仓估值</small>
+          </article>
+          <article>
+            <span>最近回补</span>
+            <strong>{latestProductBackfillJob ? `产品估值回补：${jobRunDetail(latestProductBackfillJob)}` : '产品估值回补：尚未运行'}</strong>
+            <small>新初始化产品过去100天</small>
+          </article>
+        </div>
+        <div className="recordList productAcquisitionList">
+          {productAcquisitionTasks.map((task) => (
+            <article className={task.mode === 'auto' ? 'recordItem productAcquisitionItem auto' : 'recordItem productAcquisitionItem fallback'} key={`product-acquisition-${task.product.id}`}>
+              <strong>{task.product.name} · {task.mode === 'auto' ? '自动刷新' : '手动/沿用'} · {task.product.providerSymbol ?? task.product.market ?? '-'}</strong>
+              <span>{productAcquisitionLatestText(task)}</span>
+              <span>{productAcquisitionBackfillText(task)}</span>
+            </article>
+          ))}
+          {productAcquisitionTasks.length === 0 && (
+            <article className="recordItem">
+              <strong>暂无持仓产品需要估值获取</strong>
+              <span>创建或导入持仓后，这里会显示每日刷新和100天回补状态。</span>
+            </article>
+          )}
         </div>
       </section>
       <section className="panel sourceCachePanel compactSourceCachePanel" aria-label="基准数据缓存">
