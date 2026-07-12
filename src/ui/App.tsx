@@ -16,6 +16,7 @@ import TrendingDown from 'lucide-react/dist/esm/icons/trending-down.js';
 import TrendingUp from 'lucide-react/dist/esm/icons/trending-up.js';
 import Upload from 'lucide-react/dist/esm/icons/upload.js';
 import { parseClosedPositionSummaryCsv, parseOpeningPositionCsv } from '../shared/imports';
+import type { FeeRule } from '../shared/ledger';
 
 interface PortfolioSummary {
   totalMarketValue: number;
@@ -35,6 +36,9 @@ interface PortfolioSummary {
 }
 
 type ProductKind = 'bank_wealth' | 'off_exchange_fund' | 'exchange_traded_fund' | 'stock' | 'cash';
+type ProductMarket = 'CN_FUND' | 'SSE' | 'SZSE' | 'HKEX' | 'NASDAQ' | 'NYSE' | 'BANK_MANUAL' | 'MANUAL';
+type ValuationSource = 'auto' | 'manual';
+type ProductFeeRuleInput = FeeRule | 'inherit';
 
 interface Product {
   id: string;
@@ -43,6 +47,21 @@ interface Product {
   kind?: ProductKind;
   currency: 'CNY' | 'USD';
   status: 'open' | 'closed';
+  archived?: boolean;
+  code?: string;
+  market?: ProductMarket;
+  valuationSource?: ValuationSource;
+  providerSymbol?: string;
+  feeRule?: FeeRule;
+  feeRate?: number;
+}
+
+interface ProductMetadata {
+  code: string;
+  name: string;
+  kind: ProductKind;
+  market: ProductMarket;
+  valuationSource: ValuationSource;
 }
 
 interface Account {
@@ -50,6 +69,11 @@ interface Account {
   name: string;
   type: string;
   baseCurrency: 'CNY' | 'USD';
+  defaultFeeRule?: FeeRule;
+  defaultFundFeeRule?: FeeRule;
+  defaultFundFeeRate?: number;
+  defaultStockFeeRule?: FeeRule;
+  defaultStockFeeRate?: number;
 }
 
 interface LedgerEventRow {
@@ -65,6 +89,10 @@ interface LedgerEventRow {
   costBasis?: number;
   dataQuality?: string;
   reason?: string;
+  feeRule?: FeeRule;
+  feeRate?: number;
+  feeAmount?: number;
+  grossAmount?: number;
 }
 
 interface RevisionRow {
@@ -226,8 +254,7 @@ interface ProviderConfig {
   notes: string;
 }
 
-type Page = 'overview' | 'onboarding' | 'records' | 'analysis' | 'sources' | 'jobs';
-type FeeRule = 'fund_channel_0.12%' | 'brokerage_0.03%' | 'manual_net';
+type Page = 'overview' | 'accounts' | 'products' | 'onboarding' | 'quickRecord' | 'records' | 'analysis' | 'sources' | 'jobs';
 type QuickRecordType = 'deposit' | 'withdrawal' | 'buy' | 'valuation' | 'redeem';
 type OnboardingScenario = 'known_cost' | 'market_value_only' | 'batch' | 'closed_summary';
 type AnalysisPeriodValue = 'month' | 'year' | 'specific_year' | 'ytd' | 'trailing_year';
@@ -253,12 +280,16 @@ type NavItem = {
   icon: typeof Home;
 };
 
+const NEW_ACCOUNT_OPTION = '__new_account__';
 const NEW_PRODUCT_OPTION = '__new_product__';
 const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
 
 const navItems: NavItem[] = [
   { page: 'overview', label: '投资总览', title: '查看组合状态、待办、数据质量和日常记录入口', icon: Home },
+  { page: 'accounts', label: '账户', title: '创建和查看投资账户，账户决定产品归属和币种校验', icon: CircleDollarSign },
+  { page: 'products', label: '产品', title: '创建和查看投资产品，产品用于归集持仓、流水和收益', icon: PieChart },
   { page: 'onboarding', label: '初始化导入', title: '一次性导入已有持仓、只知道市值的产品和已清仓收益', icon: Upload },
+  { page: 'quickRecord', label: '快速记录', title: '日常记录入金、出金、买入、卖出/赎回和估值', icon: Activity },
   { page: 'records', label: '记录明细', title: '按产品查看全部操作明细，并从既有操作发起修订', icon: ClipboardList },
   { page: 'analysis', label: '收益分析', title: '按时间段、收益口径和 baseline 对比查看投资表现', icon: LineChart },
   { page: 'sources', label: '数据源', title: '查看指数、汇率、国债收益率缓存和 provider 健康状态', icon: Database },
@@ -293,7 +324,9 @@ export function App() {
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [recordFocus, setRecordFocus] = useState<RecordFocus | undefined>(undefined);
   const [quickRecordFocus, setQuickRecordFocus] = useState<QuickRecordFocus | undefined>(undefined);
+  const [productManagementAccountId, setProductManagementAccountId] = useState('');
   const [reloadToken, setReloadToken] = useState(0);
+  const markDataChanged = () => setReloadToken((token) => token + 1);
 
   useEffect(() => {
     let cancelled = false;
@@ -341,7 +374,7 @@ export function App() {
       if (!cancelled) {
         setSummary(summaryJson);
         setAccounts(accountsJson.accounts);
-        setProducts(productsJson.products);
+        setProducts(sortProductsForRecordDetails(productsJson.products));
         setBaselineDataPoints(pointsJson.baselineDataPoints);
         setJobs(jobsJson.jobs);
         setBackups(backupsJson.backups);
@@ -364,6 +397,11 @@ export function App() {
     };
   }, [asOfDate, reloadToken]);
 
+  function startQuickProductRecord(productId: string, recordType: Extract<QuickRecordType, 'buy' | 'redeem' | 'valuation'>) {
+    setQuickRecordFocus({ productId, recordType, requestId: Date.now() });
+    setPage('quickRecord');
+  }
+
   return (
     <div className="appShell investmentDesignSystem">
       <nav className="sideNav" aria-label="投资记账主导航">
@@ -375,6 +413,7 @@ export function App() {
           const Icon = item.icon;
           return (
             <button
+              aria-label={item.page === 'accounts' ? '账户管理' : item.page === 'products' ? '产品管理' : undefined}
               className={`${page === item.page ? 'active ' : ''}navButton ${item.page}Nav`}
               data-testid={`nav-${item.page}`}
               key={item.page}
@@ -388,7 +427,34 @@ export function App() {
         })}
       </nav>
 
-      {page === 'overview' && <Overview summary={summary} accounts={accounts} products={products} backups={backups} pendingEntries={pendingEntries} recurringPlans={recurringPlans} ranking={ranking} acceptedRiskCount={acceptedRiskCount} asOfDate={asOfDate} focus={quickRecordFocus} onPendingConfirmed={setPendingEntries} onRecurringPlanCreated={setRecurringPlans} onProductCreated={(product) => setProducts((currentProducts) => [product, ...currentProducts.filter((candidate) => candidate.id !== product.id)])} onDataChanged={() => setReloadToken((token) => token + 1)} onStartOnboarding={() => setPage('onboarding')} onOpenTasks={() => setPage('jobs')} />}
+      {(page === 'overview' || page === 'quickRecord') && <Overview mode={page} summary={summary} accounts={accounts} products={products} backups={backups} pendingEntries={pendingEntries} recurringPlans={recurringPlans} ranking={ranking} acceptedRiskCount={acceptedRiskCount} asOfDate={asOfDate} focus={quickRecordFocus} onPendingConfirmed={setPendingEntries} onRecurringPlanCreated={setRecurringPlans} onProductCreated={(product) => setProducts((currentProducts) => [product, ...currentProducts.filter((candidate) => candidate.id !== product.id)])} onDataChanged={markDataChanged} onStartOnboarding={() => setPage('onboarding')} onOpenTasks={() => setPage('jobs')} />}
+      {page === 'accounts' && (
+        <AccountsManagement
+          accounts={accounts}
+          products={products}
+          onAccountsChanged={(newAccounts) => setAccounts((currentAccounts) => upsertById(currentAccounts, newAccounts))}
+          onOpenProducts={(accountId) => {
+            setProductManagementAccountId(accountId);
+            setPage('products');
+          }}
+          onStartOnboarding={() => setPage('onboarding')}
+        />
+      )}
+      {page === 'products' && (
+        <ProductsManagement
+          accounts={accounts}
+          products={products}
+          focusedAccountId={productManagementAccountId}
+          onProductsChanged={(newProducts) => setProducts((currentProducts) => sortProductsForRecordDetails(upsertById(currentProducts, newProducts)))}
+          onProductDeleted={(productId) => setProducts((currentProducts) => currentProducts.filter((product) => product.id !== productId))}
+          onOpenRecordDetails={(productId) => {
+            setRecordFocus({ productId, requestId: Date.now() });
+            setPage('records');
+          }}
+          onStartQuickRecord={startQuickProductRecord}
+          onStartOnboarding={() => setPage('onboarding')}
+        />
+      )}
       {page === 'onboarding' && (
         <Onboarding
           accounts={accounts}
@@ -402,8 +468,8 @@ export function App() {
           }}
         />
       )}
-      {page === 'records' && <Records products={products} backups={backups} focus={recordFocus} onDataChanged={() => setReloadToken((token) => token + 1)} onStartOnboarding={() => setPage('onboarding')} />}
-      {page === 'analysis' && <Analysis accounts={accounts} ranking={ranking} baselines={baselines} timeSeries={timeSeries} chartSeries={chartSeries} qualityIssues={qualityIssues} acceptedRiskCount={acceptedRiskCount} asOfDate={asOfDate} onRankingChanged={setRanking} onBaselinesChanged={setBaselines} onTimeSeriesChanged={setTimeSeries} onChartSeriesChanged={setChartSeries} onDataChanged={() => setReloadToken((token) => token + 1)} />}
+      {page === 'records' && <Records products={products} backups={backups} focus={recordFocus} onDataChanged={() => setReloadToken((token) => token + 1)} onStartOnboarding={() => setPage('onboarding')} onStartQuickRecord={startQuickProductRecord} />}
+      {page === 'analysis' && <Analysis accounts={accounts} ranking={ranking} baselines={baselines} timeSeries={timeSeries} chartSeries={chartSeries} qualityIssues={qualityIssues} acceptedRiskCount={acceptedRiskCount} asOfDate={asOfDate} onRankingChanged={setRanking} onBaselinesChanged={setBaselines} onTimeSeriesChanged={setTimeSeries} onChartSeriesChanged={setChartSeries} onDataChanged={markDataChanged} />}
       {page === 'sources' && <Sources baselineDataPoints={baselineDataPoints} providers={providers} asOfDate={asOfDate} onBaselineDataPointsChanged={setBaselineDataPoints} onProvidersChanged={setProviders} />}
       {page === 'jobs' && (
         <Jobs
@@ -435,6 +501,595 @@ export function App() {
   );
 }
 
+function AccountsManagement({
+  accounts,
+  products,
+  onAccountsChanged,
+  onOpenProducts,
+  onStartOnboarding
+}: {
+  accounts: Account[];
+  products: Product[];
+  onAccountsChanged: (accounts: Account[]) => void;
+  onOpenProducts: (accountId: string) => void;
+  onStartOnboarding: () => void;
+}) {
+  const [accountName, setAccountName] = useState('天天基金');
+  const [accountType, setAccountType] = useState('fund_platform');
+  const [accountBaseCurrency, setAccountBaseCurrency] = useState<'CNY' | 'USD'>('CNY');
+  const [accountDefaultFeeRule, setAccountDefaultFeeRule] = useState<FeeRule>('fund_channel_0.12%');
+  const [accountFundFeeRule, setAccountFundFeeRule] = useState<FeeRule>('fund_channel_0.12%');
+  const [accountFundFeeRate, setAccountFundFeeRate] = useState('');
+  const [accountStockFeeRule, setAccountStockFeeRule] = useState<FeeRule>('brokerage_0.03%');
+  const [accountStockFeeRate, setAccountStockFeeRate] = useState('');
+  const [accountStatus, setAccountStatus] = useState('');
+  const [editingAccountId, setEditingAccountId] = useState('');
+
+  const accountFormRecord = (): Account => ({
+    id: editingAccountId || slugify(accountName),
+    name: accountName,
+    type: accountType,
+    baseCurrency: accountBaseCurrency,
+    defaultFeeRule: accountFundFeeRule,
+    defaultFundFeeRule: accountFundFeeRule,
+    defaultFundFeeRate: accountFundFeeRule === 'custom_rate' ? percentInputToRate(accountFundFeeRate) : undefined,
+    defaultStockFeeRule: accountStockFeeRule,
+    defaultStockFeeRate: accountStockFeeRule === 'custom_rate' ? percentInputToRate(accountStockFeeRate) : undefined
+  });
+
+  async function createAccount() {
+    const account = accountFormRecord();
+    const response = await fetch('/api/accounts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(account)
+    });
+    if (response.ok) {
+      const body = (await response.json()) as { account?: Account };
+      onAccountsChanged([body.account ?? account]);
+      setAccountStatus('账户已创建');
+      return;
+    }
+    setAccountStatus(await apiFailureStatus(response, '账户创建失败'));
+  }
+
+  async function updateAccount() {
+    if (editingAccountId === '') {
+      setAccountStatus('请先选择要修改的账户');
+      return;
+    }
+    const account = accountFormRecord();
+    const response = await fetch(`/api/accounts/${encodeURIComponent(editingAccountId)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(account)
+    });
+    if (response.ok) {
+      const body = (await response.json()) as { account?: Account };
+      onAccountsChanged([body.account ?? account]);
+      setAccountStatus('账户已更新');
+      return;
+    }
+    setAccountStatus(await apiFailureStatus(response, '账户修改失败'));
+  }
+
+  function editAccount(account: Account) {
+    setEditingAccountId(account.id);
+    setAccountName(account.name);
+    setAccountType(account.type);
+    setAccountBaseCurrency(account.baseCurrency);
+    setAccountDefaultFeeRule(account.defaultFeeRule ?? defaultFundFeeRuleForAccountType(account.type));
+    setAccountFundFeeRule(account.defaultFundFeeRule ?? account.defaultFeeRule ?? defaultFundFeeRuleForAccountType(account.type));
+    setAccountFundFeeRate(rateToPercentInput(account.defaultFundFeeRate));
+    setAccountStockFeeRule(account.defaultStockFeeRule ?? defaultStockFeeRuleForAccountType(account.type));
+    setAccountStockFeeRate(rateToPercentInput(account.defaultStockFeeRate));
+    setAccountStatus('正在编辑账户');
+  }
+
+  return (
+    <main className="pageSurface">
+      <header className="pageHeader">
+        <div>
+          <span className="eyebrow">账户中心</span>
+          <h1>账户管理</h1>
+        </div>
+        <span className="statusPill info" title="账户决定产品归属、现金流记录位置和产品币种校验。">
+          <CircleDollarSign aria-hidden="true" />
+          {accounts.length} 个账户
+        </span>
+      </header>
+      <section className="managementWorkbench" aria-label="账户管理工作区">
+        <section className="panel managementPrimaryPanel">
+          <h2>创建账户</h2>
+          <p className="helperText">账户是持仓、现金流和产品币种校验的归属位置。</p>
+          {accountStatus && <p role="status">{accountStatus}</p>}
+          <div className="formGrid">
+            <label>
+              账户名称
+              <input value={accountName} onChange={(event) => setAccountName(event.target.value)} />
+            </label>
+            <label>
+              账户类型
+              <select
+                value={accountType}
+                onChange={(event) => {
+                  const nextType = event.target.value;
+                  setAccountType(nextType);
+                  const nextFundRule = defaultFundFeeRuleForAccountType(nextType);
+                  const nextStockRule = defaultStockFeeRuleForAccountType(nextType);
+                  setAccountDefaultFeeRule(nextFundRule);
+                  setAccountFundFeeRule(nextFundRule);
+                  setAccountStockFeeRule(nextStockRule);
+                }}
+              >
+                <option value="fund_platform">基金平台</option>
+                <option value="brokerage">证券账户</option>
+                <option value="bank_wealth">银行理财</option>
+                <option value="cash">现金账户</option>
+              </select>
+            </label>
+            <label>
+              账户币种
+              <select value={accountBaseCurrency} onChange={(event) => setAccountBaseCurrency(event.target.value as 'CNY' | 'USD')}>
+                <option value="CNY">CNY</option>
+                <option value="USD">USD</option>
+              </select>
+            </label>
+            <label>
+              基金默认手续费规则
+              <select
+                value={accountFundFeeRule}
+                onChange={(event) => {
+                  const nextRule = event.target.value as FeeRule;
+                  setAccountFundFeeRule(nextRule);
+                  setAccountDefaultFeeRule(nextRule);
+                }}
+              >
+                {feeRuleOptions('account').map((option) => (
+                  <option value={option.value} key={`account-fee-${option.value}`}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {accountFundFeeRule === 'custom_rate' && (
+              <label>
+                基金自定义费率（%）
+                <input value={accountFundFeeRate} onChange={(event) => setAccountFundFeeRate(event.target.value)} />
+              </label>
+            )}
+            <label>
+              股票/场内默认手续费规则
+              <select value={accountStockFeeRule} onChange={(event) => setAccountStockFeeRule(event.target.value as FeeRule)}>
+                {feeRuleOptions('account').map((option) => (
+                  <option value={option.value} key={`account-stock-fee-${option.value}`}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {accountStockFeeRule === 'custom_rate' && (
+              <label>
+                股票/场内自定义费率（%）
+                <input value={accountStockFeeRate} onChange={(event) => setAccountStockFeeRate(event.target.value)} />
+              </label>
+            )}
+          </div>
+          <div className="buttonRow">
+            <button onClick={() => void createAccount()}>创建账户</button>
+            <button className="managementActionButton" onClick={() => void updateAccount()}>保存账户修改</button>
+            <button className="managementActionButton" onClick={onStartOnboarding}>去初始化导入</button>
+          </div>
+        </section>
+        <section className="panel managementSecondaryPanel">
+          <h2>已有账户</h2>
+          <div className="recordList">
+            {accounts.length === 0 && (
+              <article className="recordItem">
+                <strong>还没有账户</strong>
+                <span>先创建账户，再导入期初持仓或创建产品。</span>
+              </article>
+            )}
+            {accounts.map((account) => {
+              const accountProducts = products.filter((product) => product.accountId === account.id);
+              return (
+                <article className="recordItem" key={`account-management-${account.id}`}>
+                  <strong>{account.name} · {accountTypeLabel(account.type)} · {account.baseCurrency}</strong>
+                  <span>
+                    {accountProducts.length} 个产品归属到此账户 · 基金费率 {feeRuleLabel(account.defaultFundFeeRule ?? account.defaultFeeRule ?? defaultFundFeeRuleForAccountType(account.type))}
+                    {account.defaultFundFeeRate === undefined ? '' : ` ${rateToPercentInput(account.defaultFundFeeRate)}%`} · 股票费率{' '}
+                    {feeRuleLabel(account.defaultStockFeeRule ?? defaultStockFeeRuleForAccountType(account.type))}
+                    {account.defaultStockFeeRate === undefined ? '' : ` ${rateToPercentInput(account.defaultStockFeeRate)}%`}
+                  </span>
+                  <button title="把这个账户载入左侧表单进行修改" onClick={() => editAccount(account)}>编辑账户</button>
+                  <button title="打开产品管理，继续创建或查看该账户下的产品" onClick={() => onOpenProducts(account.id)}>查看产品</button>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      </section>
+    </main>
+  );
+}
+
+function ProductsManagement({
+  accounts,
+  products,
+  focusedAccountId,
+  onProductsChanged,
+  onProductDeleted,
+  onOpenRecordDetails,
+  onStartQuickRecord,
+  onStartOnboarding
+}: {
+  accounts: Account[];
+  products: Product[];
+  focusedAccountId?: string;
+  onProductsChanged: (products: Product[]) => void;
+  onProductDeleted: (productId: string) => void;
+  onOpenRecordDetails: (productId: string) => void;
+  onStartQuickRecord: (productId: string, recordType: Extract<QuickRecordType, 'buy' | 'redeem' | 'valuation'>) => void;
+  onStartOnboarding: () => void;
+}) {
+  const [productName, setProductName] = useState('沪深300指数基金');
+  const [productCode, setProductCode] = useState('');
+  const [productAccountId, setProductAccountId] = useState('');
+  const [productKind, setProductKind] = useState<ProductKind>('off_exchange_fund');
+  const [productCurrency, setProductCurrency] = useState<'CNY' | 'USD'>('CNY');
+  const [productMarket, setProductMarket] = useState<ProductMarket>('CN_FUND');
+  const [productValuationSource, setProductValuationSource] = useState<ValuationSource>('auto');
+  const [productFeeRule, setProductFeeRule] = useState<ProductFeeRuleInput>('inherit');
+  const [productFeeRate, setProductFeeRate] = useState('');
+  const [productStatus, setProductStatus] = useState('');
+  const [selectedManagementAccountId, setSelectedManagementAccountId] = useState(focusedAccountId || accounts[0]?.id || '');
+  const [selectedManagementProductId, setSelectedManagementProductId] = useState('');
+  const [selectedProductEvents, setSelectedProductEvents] = useState<LedgerEventRow[]>([]);
+  const effectiveProductAccountId = productAccountId || accounts[0]?.id || '';
+  const effectiveManagementAccountId = selectedManagementAccountId || accounts[0]?.id || '';
+  const selectedProductAccount = accounts.find((account) => account.id === effectiveProductAccountId);
+  const visibleProducts = products.filter(
+    (product) => product.accountId === effectiveManagementAccountId || !accounts.some((account) => account.id === product.accountId)
+  );
+  const selectedManagementProduct = visibleProducts.find((product) => product.id === selectedManagementProductId);
+
+  useEffect(() => {
+    if (focusedAccountId) {
+      setSelectedManagementAccountId(focusedAccountId);
+      setProductAccountId(focusedAccountId);
+    }
+  }, [focusedAccountId]);
+
+  useEffect(() => {
+    if (selectedManagementAccountId === '' && accounts[0]) {
+      setSelectedManagementAccountId(accounts[0].id);
+    }
+  }, [accounts, selectedManagementAccountId]);
+
+  useEffect(() => {
+    if (visibleProducts.length === 0) {
+      if (selectedManagementProductId !== '') {
+        setSelectedManagementProductId('');
+      }
+      return;
+    }
+    if (!visibleProducts.some((product) => product.id === selectedManagementProductId)) {
+      setSelectedManagementProductId(visibleProducts[0]!.id);
+    }
+  }, [selectedManagementProductId, visibleProducts]);
+
+  useEffect(() => {
+    if (selectedProductAccount) {
+      setProductCurrency(selectedProductAccount.baseCurrency);
+    }
+  }, [selectedProductAccount?.id, selectedProductAccount?.baseCurrency]);
+
+  useEffect(() => {
+    if (selectedManagementProductId === '') {
+      setSelectedProductEvents([]);
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadProductEvents() {
+      const response = await fetch(`/api/products/${encodeURIComponent(selectedManagementProductId)}/ledger-events`, { method: 'GET' });
+      if (!response.ok) {
+        if (!cancelled) {
+          setSelectedProductEvents([]);
+        }
+        return;
+      }
+      const body = (await response.json()) as { events?: LedgerEventRow[] };
+      if (!cancelled) {
+        setSelectedProductEvents(body.events ?? []);
+      }
+    }
+
+    void loadProductEvents();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedManagementProductId]);
+
+  async function applyProductCodeMetadata() {
+    const result = await fetchProductMetadataByCode(productCode);
+    if (result.metadata === undefined) {
+      setProductStatus(result.status);
+      return;
+    }
+    setProductCode(result.metadata.code);
+    setProductName(result.metadata.name);
+    setProductKind(result.metadata.kind);
+    setProductMarket(result.metadata.market);
+    setProductValuationSource(result.metadata.valuationSource);
+    setProductStatus(result.status);
+  }
+
+  async function createProduct() {
+    if (selectedProductAccount && productCurrency !== selectedProductAccount.baseCurrency) {
+      setProductStatus('产品币种必须和归属账户币种一致');
+      return;
+    }
+    if (effectiveProductAccountId === '') {
+      setProductStatus('请先创建账户，再创建产品');
+      return;
+    }
+    if (productValuationSource === 'auto' && productRequiresCode(productKind) && productCode.trim() === '') {
+      setProductStatus('请填写产品代码，或改为手动估值');
+      return;
+    }
+    const product: Product = {
+      id: slugify(productName),
+      accountId: effectiveProductAccountId,
+      name: productName,
+      kind: productKind,
+      currency: productCurrency,
+      status: 'open',
+      code: normalizedOptionalText(productCode),
+      market: productMarket,
+      valuationSource: productValuationSource,
+      providerSymbol: productValuationSource === 'auto' ? providerSymbolForProduct(productMarket, productCode) : undefined,
+      feeRule: productFeeRule === 'inherit' ? undefined : productFeeRule,
+      feeRate: productFeeRule === 'custom_rate' ? percentInputToRate(productFeeRate) : undefined
+    };
+    const response = await fetch('/api/products', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(product)
+    });
+    if (response.ok) {
+      onProductsChanged([product]);
+      setSelectedManagementAccountId(product.accountId);
+      setSelectedManagementProductId(product.id);
+      setProductStatus('产品已创建');
+      return;
+    }
+    setProductStatus(await apiFailureStatus(response, '产品创建失败'));
+  }
+
+  async function deleteProduct(product: Product) {
+    const response = await fetch(`/api/products/${encodeURIComponent(product.id)}`, { method: 'DELETE' });
+    if (response.ok) {
+      onProductDeleted(product.id);
+      setSelectedManagementProductId('');
+      setProductStatus('产品已删除');
+      return;
+    }
+    setProductStatus(await apiFailureStatus(response, '产品删除失败'));
+  }
+
+  async function archiveProduct(product: Product) {
+    const response = await fetch(`/api/products/${encodeURIComponent(product.id)}/archive`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ archived: true })
+    });
+    if (response.ok) {
+      const body = (await response.json()) as { product?: Product };
+      onProductsChanged([body.product ?? { ...product, archived: true }]);
+      setProductStatus('产品已存档');
+      return;
+    }
+    setProductStatus(await apiFailureStatus(response, '产品存档失败'));
+  }
+
+  return (
+    <main className="pageSurface">
+      <header className="pageHeader">
+        <div>
+          <span className="eyebrow">产品中心</span>
+          <h1>产品管理</h1>
+        </div>
+        <span className="statusPill info" title="产品用于归集期初持仓、日常流水、估值和收益分析。">
+          <PieChart aria-hidden="true" />
+          当前账户 {visibleProducts.length} / 全部 {products.length} 个产品
+        </span>
+      </header>
+      <section className="managementWorkbench" aria-label="产品管理工作区">
+        <section className="panel managementPrimaryPanel">
+          <h2>创建产品</h2>
+          <p className="helperText">产品挂在账户下，期初导入和日常记录都会按产品归集收益。</p>
+          {productStatus && <p role="status">{productStatus}</p>}
+          <div className="formGrid">
+            <label>
+              产品名称
+              <input value={productName} onChange={(event) => setProductName(event.target.value)} />
+            </label>
+            <label>
+              产品代码
+              <span className="inputActionRow">
+                <input placeholder="基金代码、股票代码或 ETF 代码" value={productCode} onChange={(event) => setProductCode(event.target.value)} />
+                <button type="button" className="fieldActionButton" onClick={() => void applyProductCodeMetadata()}>根据代码获取</button>
+              </span>
+            </label>
+            <label>
+              归属账户
+              <select value={effectiveProductAccountId} onChange={(event) => setProductAccountId(event.target.value)}>
+                {accounts.map((account) => (
+                  <option value={account.id} key={`product-management-account-${account.id}`}>
+                    {account.name}
+                  </option>
+                ))}
+                {accounts.length === 0 && <option value="">请先创建账户</option>}
+              </select>
+            </label>
+            <label>
+              产品类型
+              <select
+                value={productKind}
+                onChange={(event) => {
+                  const nextKind = event.target.value as ProductKind;
+                  setProductKind(nextKind);
+                  setProductMarket(defaultMarketForProductKind(nextKind));
+                  setProductValuationSource(defaultValuationSourceForProductKind(nextKind));
+                }}
+              >
+                <option value="off_exchange_fund">场外基金</option>
+                <option value="exchange_traded_fund">场内基金</option>
+                <option value="stock">股票</option>
+                <option value="bank_wealth">银行理财</option>
+                <option value="cash">现金</option>
+              </select>
+            </label>
+            <label>
+              产品币种
+              <select value={productCurrency} onChange={(event) => setProductCurrency(event.target.value as 'CNY' | 'USD')}>
+                <option value="CNY">CNY</option>
+                <option value="USD">USD</option>
+              </select>
+            </label>
+            <label>
+              交易市场/渠道
+              <select value={productMarket} onChange={(event) => setProductMarket(event.target.value as ProductMarket)}>
+                {productMarketOptions().map((option) => (
+                  <option value={option.value} key={`product-market-${option.value}`}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              估值方式
+              <select value={productValuationSource} onChange={(event) => setProductValuationSource(event.target.value as ValuationSource)}>
+                <option value="auto">自动刷新净值/行情</option>
+                <option value="manual">手动估值</option>
+              </select>
+            </label>
+            <label>
+              产品手续费规则
+              <select value={productFeeRule} onChange={(event) => setProductFeeRule(event.target.value as ProductFeeRuleInput)}>
+                {productFeeRuleOptions().map((option) => (
+                  <option value={option.value} key={`product-fee-${option.value}`}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {productFeeRule === 'custom_rate' && (
+              <label>
+                产品自定义费率（%）
+                <input value={productFeeRate} onChange={(event) => setProductFeeRate(event.target.value)} />
+              </label>
+            )}
+          </div>
+          <p className="helperText">
+            {productValuationSource === 'auto'
+              ? '自动估值会用市场/渠道 + 产品代码定位数据源；没有代码时请改为手动估值。'
+              : '手动估值不会自动拉净值，后续需在快速记录或记录明细中登记市值。'}
+          </p>
+          <div className="buttonRow">
+            <button onClick={() => void createProduct()}>创建产品</button>
+            <button className="managementActionButton" onClick={onStartOnboarding}>导入新持仓</button>
+          </div>
+        </section>
+        <section className="panel managementSecondaryPanel productSelectionPanel">
+          <h2>选择产品</h2>
+          <label>
+            产品管理账户
+            <select
+              value={effectiveManagementAccountId}
+              onChange={(event) => {
+                setSelectedManagementAccountId(event.target.value);
+                setProductAccountId(event.target.value);
+              }}
+            >
+              {accounts.map((account) => (
+                <option value={account.id} key={`product-list-account-${account.id}`}>
+                  {account.name}
+                </option>
+              ))}
+              {accounts.length === 0 && <option value="">请先创建账户</option>}
+            </select>
+          </label>
+          {products.length === 0 && (
+            <article className="recordItem">
+              <strong>还没有产品</strong>
+              <span>可以先创建产品，也可以在初始化导入期初持仓时自动创建。</span>
+            </article>
+          )}
+          {products.length > 0 && visibleProducts.length === 0 && (
+            <article className="recordItem">
+              <strong>当前账户还没有产品</strong>
+              <span>先在左侧创建产品，或到初始化导入登记期初持仓。</span>
+            </article>
+          )}
+          {visibleProducts.length > 0 && (
+            <>
+              <label>
+                产品选择
+                <select value={selectedManagementProduct?.id ?? ''} onChange={(event) => setSelectedManagementProductId(event.target.value)}>
+                  {visibleProducts.map((product) => (
+                    <option value={product.id} key={`product-management-choice-${product.id}`}>
+                      {product.name} · {kindLabelForProduct(product.kind)} · {product.currency} · {productAvailabilityLabel(product)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {selectedManagementProduct && (
+                <>
+                  <article
+                    className={selectedManagementProduct.archived === true ? 'recordItem selectedProductActionPanel archivedProductItem' : 'recordItem selectedProductActionPanel'}
+                    aria-label="选中产品操作"
+                  >
+                    <strong data-testid="product-management-name">
+                      {selectedManagementProduct.name} · {kindLabelForProduct(selectedManagementProduct.kind)} · {selectedManagementProduct.currency} · {productAvailabilityLabel(selectedManagementProduct)}
+                    </strong>
+                    <span>
+                      归属账户：{accounts.find((candidate) => candidate.id === selectedManagementProduct.accountId)?.name ?? selectedManagementProduct.accountId} · 代码{' '}
+                      {selectedManagementProduct.code ?? '-'} · {selectedManagementProduct.market ?? '-'} · {valuationSourceLabel(selectedManagementProduct.valuationSource)} · 手续费{' '}
+                      {selectedManagementProduct.feeRule === undefined ? `继承账户 ${feeRuleLabel(defaultFeeRuleForProduct(selectedManagementProduct, accounts))}` : feeRuleLabel(selectedManagementProduct.feeRule)}
+                      {selectedManagementProduct.feeRate === undefined ? '' : ` ${rateToPercentInput(selectedManagementProduct.feeRate)}%`}
+                    </span>
+                    {selectedManagementProduct.status === 'open' && selectedManagementProduct.archived !== true && (
+                      <div className="buttonRow compactActionRow" aria-label={`${selectedManagementProduct.name} 日常操作`}>
+                        <button className="managementActionButton" title="回到快速记录并预选这个产品的买入动作" onClick={() => onStartQuickRecord(selectedManagementProduct.id, 'buy')}>记录买入</button>
+                        <button className="managementActionButton" title="回到快速记录并预选这个产品的卖出或赎回动作" onClick={() => onStartQuickRecord(selectedManagementProduct.id, 'redeem')}>记录卖出/赎回</button>
+                        <button className="managementActionButton" title="回到快速记录并预选这个产品的估值动作" onClick={() => onStartQuickRecord(selectedManagementProduct.id, 'valuation')}>登记估值</button>
+                      </div>
+                    )}
+                    <div className="buttonRow compactActionRow">
+                      <button className="managementActionButton" title="打开记录明细，查看这个产品的期初、交易、估值、修订和校准记录" onClick={() => onOpenRecordDetails(selectedManagementProduct.id)}>查看明细</button>
+                      {selectedManagementProduct.archived !== true && (
+                        <>
+                          <button className="managementActionButton dangerAction" title="仅未写入任何流水记录的产品可以删除；有流水记录时请使用存档" onClick={() => void deleteProduct(selectedManagementProduct)}>删除产品</button>
+                          <button className="managementActionButton" title="存档后产品会保留历史收益，但不再出现在新交易和定投下拉框中" onClick={() => void archiveProduct(selectedManagementProduct)}>存档产品</button>
+                        </>
+                      )}
+                    </div>
+                  </article>
+                  <ProductValuationTimeline product={selectedManagementProduct} events={selectedProductEvents} />
+                </>
+              )}
+            </>
+          )}
+        </section>
+      </section>
+    </main>
+  );
+}
+
 function Onboarding({
   accounts,
   products,
@@ -453,9 +1108,9 @@ function Onboarding({
   const [productName, setProductName] = useState('易方达沪深300ETF联接');
   const [openingDate, setOpeningDate] = useState(todayIsoDate);
   const [openingQuantity, setOpeningQuantity] = useState('');
-  const [openingUnitNetValue, setOpeningUnitNetValue] = useState('');
   const [marketValue, setMarketValue] = useState('');
   const [costBasis, setCostBasis] = useState('');
+  const [onboardingAccountSelection, setOnboardingAccountSelection] = useState('');
   const [openingAccountId, setOpeningAccountId] = useState('');
   const [openingProductKind, setOpeningProductKind] = useState<ProductKind>('off_exchange_fund');
   const [openingCurrency, setOpeningCurrency] = useState<'CNY' | 'USD'>('CNY');
@@ -471,40 +1126,83 @@ function Onboarding({
   const [accountName, setAccountName] = useState('天天基金');
   const [accountType, setAccountType] = useState('fund_platform');
   const [accountBaseCurrency, setAccountBaseCurrency] = useState<'CNY' | 'USD'>('CNY');
+  const [onboardingAccountFeeRule, setOnboardingAccountFeeRule] = useState<FeeRule>('fund_channel_0.12%');
+  const [onboardingAccountFundFeeRate, setOnboardingAccountFundFeeRate] = useState('');
+  const [onboardingAccountStockFeeRule, setOnboardingAccountStockFeeRule] = useState<FeeRule>('brokerage_0.03%');
+  const [onboardingAccountStockFeeRate, setOnboardingAccountStockFeeRate] = useState('');
   const [accountStatus, setAccountStatus] = useState('');
   const [newProductName, setNewProductName] = useState('沪深300指数基金');
+  const [newProductCode, setNewProductCode] = useState('');
   const [newProductAccountId, setNewProductAccountId] = useState('');
   const [newProductKind, setNewProductKind] = useState('off_exchange_fund');
   const [newProductCurrency, setNewProductCurrency] = useState<'CNY' | 'USD'>('CNY');
+  const [newProductMarket, setNewProductMarket] = useState<ProductMarket>('CN_FUND');
+  const [newProductValuationSource, setNewProductValuationSource] = useState<ValuationSource>('auto');
+  const [newProductFeeRule, setNewProductFeeRule] = useState<ProductFeeRuleInput>('inherit');
+  const [newProductFeeRate, setNewProductFeeRate] = useState('');
   const [productStatus, setProductStatus] = useState('');
+  const [openingProductCode, setOpeningProductCode] = useState('');
+  const [openingProductMarket, setOpeningProductMarket] = useState<ProductMarket>('CN_FUND');
+  const [openingProductValuationSource, setOpeningProductValuationSource] = useState<ValuationSource>('auto');
+  const [openingProductFeeRule, setOpeningProductFeeRule] = useState<ProductFeeRuleInput>('inherit');
+  const [openingProductFeeRate, setOpeningProductFeeRate] = useState('');
+  const [openingProductSelection, setOpeningProductSelection] = useState(NEW_PRODUCT_OPTION);
+  const [openingUnitValue, setOpeningUnitValue] = useState('');
   const [closedProductName, setClosedProductName] = useState('短债基金 A');
+  const [closedProductCode, setClosedProductCode] = useState('');
   const [closedProceeds, setClosedProceeds] = useState('82180');
   const [closedCostBasis, setClosedCostBasis] = useState('80000');
   const [closedDate, setClosedDate] = useState('2025-12-28');
   const [closedAccountId, setClosedAccountId] = useState('');
   const [closedProductKind, setClosedProductKind] = useState<ProductKind>('off_exchange_fund');
   const [closedCurrency, setClosedCurrency] = useState<'CNY' | 'USD'>('CNY');
+  const [closedProductMarket, setClosedProductMarket] = useState<ProductMarket>('CN_FUND');
+  const [closedProductValuationSource, setClosedProductValuationSource] = useState<ValuationSource>('manual');
+  const [closedProductFeeRule, setClosedProductFeeRule] = useState<ProductFeeRuleInput>('inherit');
+  const [closedProductFeeRate, setClosedProductFeeRate] = useState('');
+  const [closedProductSelection, setClosedProductSelection] = useState(NEW_PRODUCT_OPTION);
   const [closedStatus, setClosedStatus] = useState('');
   const [lastClosedImport, setLastClosedImport] = useState<{ productId: string; eventId: string } | undefined>(undefined);
   const csvCanSubmit = previewEvents.length > 0 && !csvPreviewHasErrors;
   const existingDuplicateProductIds = existingDuplicateOpeningProductIds(previewEvents, products);
   const importedMarketValueOnlyProductIds = existingMarketValueOnlyProductIds(previewEvents, products);
-  const effectiveOpeningAccountId = openingAccountId || accounts[0]?.id || '';
-  const effectiveNewProductAccountId = newProductAccountId || accounts[0]?.id || '';
-  const effectiveClosedAccountId = closedAccountId || accounts[0]?.id || '';
+  const isCreatingOnboardingAccount = accounts.length === 0 || onboardingAccountSelection === NEW_ACCOUNT_OPTION;
+  const selectedOnboardingAccountId = onboardingAccountSelection && onboardingAccountSelection !== NEW_ACCOUNT_OPTION ? onboardingAccountSelection : openingAccountId || accounts[0]?.id || '';
+  const effectiveOpeningAccountId = isCreatingOnboardingAccount ? '' : selectedOnboardingAccountId;
+  const effectiveNewProductAccountId = isCreatingOnboardingAccount ? '' : newProductAccountId || accounts[0]!.id;
+  const effectiveClosedAccountId = isCreatingOnboardingAccount ? '' : closedAccountId || accounts[0]!.id;
   const selectedOpeningAccount = accounts.find((account) => account.id === effectiveOpeningAccountId);
   const selectedNewProductAccount = accounts.find((account) => account.id === effectiveNewProductAccountId);
   const selectedClosedAccount = accounts.find((account) => account.id === effectiveClosedAccountId);
-  const openingUsesQuantity = openingProductKind !== 'bank_wealth' && openingProductKind !== 'cash';
-  const openingUsesCostBasis = openingProductKind !== 'cash';
+  const openingProductsForAccount = products.filter((product) => product.accountId === effectiveOpeningAccountId && product.status === 'open' && product.archived !== true);
+  const selectedOpeningProduct = openingProductsForAccount.find((product) => product.id === openingProductSelection);
+  const effectiveOpeningProductSelection = selectedOpeningProduct?.id ?? NEW_PRODUCT_OPTION;
+  const closedProductsForAccount = products.filter((product) => product.accountId === effectiveClosedAccountId && product.status === 'closed' && product.archived !== true);
+  const selectedClosedProduct = closedProductsForAccount.find((product) => product.id === closedProductSelection);
+  const effectiveClosedProductSelection = selectedClosedProduct?.id ?? NEW_PRODUCT_OPTION;
+  const openingProductKindForForm = selectedOpeningProduct?.kind ?? openingProductKind;
+  const openingCurrencyForForm = selectedOpeningProduct?.currency ?? openingCurrency;
+  const closedCurrencyForForm = selectedClosedProduct?.currency ?? closedCurrency;
+  const openingUsesQuantity = openingProductKindForForm !== 'bank_wealth' && openingProductKindForForm !== 'cash';
+  const openingUsesQuantityForScenario = openingUsesQuantity && onboardingScenario !== 'market_value_only';
+  const openingUsesCostBasis = openingProductKindForForm !== 'cash' && onboardingScenario === 'known_cost';
+  const showProductSetup = onboardingScenario === 'known_cost' || onboardingScenario === 'market_value_only';
+  const showOpeningPosition = onboardingScenario === 'known_cost' || onboardingScenario === 'market_value_only';
+  const showBatchImport = onboardingScenario === 'batch';
+  const showClosedSummary = onboardingScenario === 'closed_summary';
+  const openingUiValues = resolveOpeningPositionUiValues({
+    usesQuantity: openingUsesQuantityForScenario,
+    quantity: openingQuantity,
+    marketValue,
+    unitValue: openingUnitValue
+  });
   const parsedClosedProfitPreview = Number(closedProceeds) - Number(closedCostBasis);
   const closedProfitPreview = Number.isFinite(parsedClosedProfitPreview)
-    ? formatCurrencyAmount(parsedClosedProfitPreview, closedCurrency)
+    ? formatCurrencyAmount(parsedClosedProfitPreview, closedCurrencyForForm)
     : undefined;
   const scenarioSummaryLabel = onboardingScenarioLabel(onboardingScenario);
-  const derivedMarketValue = deriveOpeningMarketValue(openingQuantity, openingUnitNetValue, marketValue, openingUsesQuantity);
-  const currentMarketValuePreview = formatInputMoney(derivedMarketValue === undefined ? marketValue : String(derivedMarketValue), openingCurrency);
-  const currentCostBasisPreview = costBasis.trim() === '' ? '成本待补' : formatInputMoney(costBasis, openingCurrency);
+  const currentMarketValuePreview = formatInputMoney(openingUiValues.marketValue, openingCurrencyForForm);
+  const currentCostBasisPreview = costBasis.trim() === '' ? '成本待补' : formatInputMoney(costBasis, openingCurrencyForForm);
   const onboardingBackupLabel = localBackups[0]?.createdAt ? `最近备份 ${formatBackupDateTime(localBackups[0].createdAt)}` : '尚无备份';
 
   useEffect(() => {
@@ -546,33 +1244,62 @@ function Onboarding({
     }
   }
 
+  async function applyNewProductCodeMetadata() {
+    const result = await fetchProductMetadataByCode(newProductCode);
+    if (result.metadata === undefined) {
+      setProductStatus(result.status);
+      return;
+    }
+    setNewProductCode(result.metadata.code);
+    setNewProductName(result.metadata.name);
+    setNewProductKind(result.metadata.kind);
+    setNewProductMarket(result.metadata.market);
+    setNewProductValuationSource(result.metadata.valuationSource);
+    setProductStatus(result.status);
+  }
+
+  async function applyOpeningProductCodeMetadata() {
+    const result = await fetchProductMetadataByCode(openingProductCode);
+    if (result.metadata === undefined) {
+      setStatus(result.status);
+      return;
+    }
+    setOpeningProductCode(result.metadata.code);
+    setProductName(result.metadata.name);
+    setOpeningProductKind(result.metadata.kind);
+    setOpeningProductMarket(result.metadata.market);
+    setOpeningProductValuationSource(result.metadata.valuationSource);
+    setStatus(result.status);
+  }
+
   async function importOpeningPosition() {
-    const productId = slugify(productName);
-    const parsedOpeningQuantity = !openingUsesQuantity || openingQuantity.trim() === '' ? undefined : Number(openingQuantity);
-    const parsedOpeningUnitNetValue = !openingUsesQuantity || openingUnitNetValue.trim() === '' ? undefined : Number(openingUnitNetValue);
-    const parsedMarketValue = derivedMarketValue ?? Number(marketValue);
-    const parsedCostBasis = openingUsesCostBasis ? (costBasis.trim() === '' ? undefined : Number(costBasis)) : parsedMarketValue;
+    const productId = selectedOpeningProduct?.id ?? slugify(productName);
     if (!isValidIsoDate(openingDate)) {
       setStatus('请输入有效建账日期');
       return;
     }
-    if (openingUsesQuantity && (parsedOpeningQuantity === undefined || !Number.isFinite(parsedOpeningQuantity) || parsedOpeningQuantity <= 0)) {
-      setStatus('请输入有效期初份额/数量');
+    const resolvedOpeningValues = resolveOpeningPositionValues({
+      usesQuantity: openingUsesQuantityForScenario,
+      quantity: openingUiValues.quantity,
+      marketValue: openingUiValues.marketValue,
+      unitValue: openingUiValues.unitValue
+    });
+    if (resolvedOpeningValues.error) {
+      setStatus(resolvedOpeningValues.error);
       return;
     }
-    if (parsedOpeningUnitNetValue !== undefined && (!Number.isFinite(parsedOpeningUnitNetValue) || parsedOpeningUnitNetValue <= 0)) {
-      setStatus('请输入有效期初单位净值，或留空只填写当前市值');
-      return;
-    }
-    if (!Number.isFinite(parsedMarketValue) || parsedMarketValue <= 0) {
-      setStatus('请输入有效当前市值');
-      return;
-    }
+    const parsedOpeningQuantity = resolvedOpeningValues.quantity;
+    const parsedMarketValue = resolvedOpeningValues.marketValue;
+    const parsedCostBasis = openingUsesCostBasis
+      ? (costBasis.trim() === '' ? undefined : Number(costBasis))
+      : onboardingScenario === 'market_value_only'
+        ? undefined
+        : parsedMarketValue;
     if (parsedCostBasis !== undefined && !Number.isFinite(parsedCostBasis)) {
       setStatus('请输入有效历史成本，或留空按只知道市值建账');
       return;
     }
-    if (selectedOpeningAccount && openingCurrency !== selectedOpeningAccount.baseCurrency) {
+    if (selectedOpeningAccount && openingCurrencyForForm !== selectedOpeningAccount.baseCurrency) {
       setStatus('期初产品币种必须和归属账户币种一致');
       return;
     }
@@ -580,19 +1307,26 @@ function Onboarding({
       setStatus('请先创建账户，再导入期初持仓');
       return;
     }
-    const product: Product = {
+    const product: Product = selectedOpeningProduct ?? {
       id: productId,
       accountId: effectiveOpeningAccountId,
       name: productName,
       kind: openingProductKind,
       currency: openingCurrency,
-      status: 'open'
+      status: 'open',
+      code: normalizedOptionalText(openingProductCode),
+      market: openingProductMarket,
+      valuationSource: openingProductValuationSource,
+      providerSymbol: openingProductValuationSource === 'auto' ? providerSymbolForProduct(openingProductMarket, openingProductCode) : undefined,
+      feeRule: openingProductFeeRule === 'inherit' ? undefined : openingProductFeeRule,
+      feeRate: openingProductFeeRule === 'custom_rate' ? percentInputToRate(openingProductFeeRate) : undefined
     };
+    const productsToCreate = selectedOpeningProduct ? [] : [product];
     const response = await fetch('/api/onboarding/opening-positions', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        products: [product],
+        products: productsToCreate,
         events: [
           {
             id: `opening-${openingDate}-${Date.now()}`,
@@ -600,7 +1334,7 @@ function Onboarding({
             type: 'opening_position',
             accountId: effectiveOpeningAccountId,
             productId,
-            currency: openingCurrency,
+            currency: openingCurrencyForForm,
             ...(parsedOpeningQuantity === undefined ? {} : { quantity: parsedOpeningQuantity }),
             marketValue: parsedMarketValue,
             ...(parsedCostBasis === undefined ? {} : { costBasis: parsedCostBasis }),
@@ -610,7 +1344,10 @@ function Onboarding({
       })
     });
     if (response.ok) {
-      onProductsChanged([product]);
+      if (!selectedOpeningProduct) {
+        onProductsChanged([product]);
+        setOpeningProductSelection(product.id);
+      }
       setStatus('期初持仓已导入');
       return;
     }
@@ -669,7 +1406,12 @@ function Onboarding({
       id: slugify(accountName),
       name: accountName,
       type: accountType,
-      baseCurrency: accountBaseCurrency
+      baseCurrency: accountBaseCurrency,
+      defaultFeeRule: onboardingAccountFeeRule,
+      defaultFundFeeRule: onboardingAccountFeeRule,
+      defaultFundFeeRate: onboardingAccountFeeRule === 'custom_rate' ? percentInputToRate(onboardingAccountFundFeeRate) : undefined,
+      defaultStockFeeRule: onboardingAccountStockFeeRule,
+      defaultStockFeeRate: onboardingAccountStockFeeRule === 'custom_rate' ? percentInputToRate(onboardingAccountStockFeeRate) : undefined
     };
     const response = await fetch('/api/accounts', {
       method: 'POST',
@@ -678,18 +1420,13 @@ function Onboarding({
     });
     if (response.ok) {
       onAccountsChanged([account]);
-      if (openingAccountId === '') {
-        setOpeningAccountId(account.id);
-        setOpeningCurrency(account.baseCurrency);
-      }
-      if (newProductAccountId === '') {
-        setNewProductAccountId(account.id);
-        setNewProductCurrency(account.baseCurrency);
-      }
-      if (closedAccountId === '') {
-        setClosedAccountId(account.id);
-        setClosedCurrency(account.baseCurrency);
-      }
+      setOnboardingAccountSelection(account.id);
+      setOpeningAccountId(account.id);
+      setOpeningCurrency(account.baseCurrency);
+      setNewProductAccountId(account.id);
+      setNewProductCurrency(account.baseCurrency);
+      setClosedAccountId(account.id);
+      setClosedCurrency(account.baseCurrency);
       setAccountStatus('账户已创建');
       return;
     }
@@ -705,13 +1442,23 @@ function Onboarding({
       setProductStatus('请先创建账户，再创建产品');
       return;
     }
+    if (newProductValuationSource === 'auto' && productRequiresCode(newProductKind as ProductKind) && newProductCode.trim() === '') {
+      setProductStatus('请填写产品代码，或改为手动估值');
+      return;
+    }
     const product: Product = {
       id: slugify(newProductName),
       accountId: effectiveNewProductAccountId,
       name: newProductName,
       kind: newProductKind as ProductKind,
       currency: newProductCurrency,
-      status: 'open'
+      status: 'open',
+      code: normalizedOptionalText(newProductCode),
+      market: newProductMarket,
+      valuationSource: newProductValuationSource,
+      providerSymbol: newProductValuationSource === 'auto' ? providerSymbolForProduct(newProductMarket, newProductCode) : undefined,
+      feeRule: newProductFeeRule === 'inherit' ? undefined : newProductFeeRule,
+      feeRate: newProductFeeRule === 'custom_rate' ? percentInputToRate(newProductFeeRate) : undefined
     };
     const response = await fetch('/api/products', {
       method: 'POST',
@@ -727,7 +1474,7 @@ function Onboarding({
   }
 
   async function importClosedPositionSummary() {
-    const productId = slugify(closedProductName);
+    const productId = selectedClosedProduct?.id ?? slugify(closedProductName);
     const eventId = `closed-summary:${productId}:${closedDate}`;
     const parsedClosedProceeds = Number(closedProceeds);
     const parsedClosedCostBasis = Number(closedCostBasis);
@@ -743,7 +1490,7 @@ function Onboarding({
       setClosedStatus('请输入有效已清仓成本');
       return;
     }
-    if (selectedClosedAccount && closedCurrency !== selectedClosedAccount.baseCurrency) {
+    if (selectedClosedAccount && closedCurrencyForForm !== selectedClosedAccount.baseCurrency) {
       setClosedStatus('已清仓币种必须和归属账户币种一致');
       return;
     }
@@ -751,19 +1498,26 @@ function Onboarding({
       setClosedStatus('请先创建账户，再导入已清仓收益');
       return;
     }
-    const product: Product = {
+    const product: Product = selectedClosedProduct ?? {
       id: productId,
       accountId: effectiveClosedAccountId,
       name: closedProductName,
       kind: closedProductKind,
       currency: closedCurrency,
-      status: 'closed'
+      status: 'closed',
+      code: normalizedOptionalText(closedProductCode),
+      market: closedProductMarket,
+      valuationSource: closedProductValuationSource,
+      providerSymbol: closedProductValuationSource === 'auto' ? providerSymbolForProduct(closedProductMarket, closedProductCode) : undefined,
+      feeRule: closedProductFeeRule === 'inherit' ? undefined : closedProductFeeRule,
+      feeRate: closedProductFeeRule === 'custom_rate' ? percentInputToRate(closedProductFeeRate) : undefined
     };
+    const productsToCreate = selectedClosedProduct ? [] : [product];
     const response = await fetch('/api/onboarding/opening-positions', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        products: [product],
+        products: productsToCreate,
         events: [
           {
             id: eventId,
@@ -771,7 +1525,7 @@ function Onboarding({
             type: 'closed_position_summary',
             accountId: effectiveClosedAccountId,
             productId,
-            currency: closedCurrency,
+            currency: closedCurrencyForForm,
             amount: parsedClosedProceeds,
             costBasis: parsedClosedCostBasis,
             reason: '建账前已清仓收益汇总'
@@ -780,7 +1534,10 @@ function Onboarding({
       })
     });
     if (response.ok) {
-      onProductsChanged([product]);
+      if (!selectedClosedProduct) {
+        onProductsChanged([product]);
+        setClosedProductSelection(product.id);
+      }
       setLastClosedImport({ productId, eventId });
     }
     setClosedStatus(response.ok ? '已清仓收益汇总已导入' : '已清仓收益汇总导入失败');
@@ -824,63 +1581,297 @@ function Onboarding({
           <small>{backupStatus ? '最近动作已反馈' : '导入前可备份'}</small>
         </article>
       </section>
-      <div className="onboardingWorkbench" aria-label="初始化导入工作区">
+      <div className="onboardingWorkbench onboardingStepWorkbench" aria-label="初始化导入工作区">
       <section className="panel onboardingScenarioPanel">
         <h2>先选你的建账场景</h2>
-        <div className="recordList scenarioList">
-          <article className="recordItem">
-            <button aria-pressed={onboardingScenario === 'known_cost'} className="scenarioButton" onClick={() => chooseOnboardingScenario('known_cost')}>
-              我已经持有产品
+        <div className="scenarioButtonRow" aria-label="建账场景选择">
+          {onboardingScenarioOptions().map((option) => (
+            <button
+              key={option.value}
+              aria-pressed={onboardingScenario === option.value}
+              className="scenarioButton"
+              title={option.title}
+              onClick={() => chooseOnboardingScenario(option.value)}
+            >
+              {option.label}
             </button>
-            <span>按建账日登记份额、市值和可选历史成本，不要求逐笔补历史。</span>
-          </article>
-          <article className="recordItem">
-            <button aria-pressed={onboardingScenario === 'market_value_only'} className="scenarioButton" onClick={() => chooseOnboardingScenario('market_value_only')}>
-              我只有当前市值
-            </button>
-            <span>可以先用 market_value_only 建账，后续补成本或接受只看建账后收益。</span>
-          </article>
-          <article className="recordItem">
-            <button aria-pressed={onboardingScenario === 'batch'} className="scenarioButton" onClick={() => chooseOnboardingScenario('batch')}>
-              我要批量导入
-            </button>
-            <span>从 Excel 或 CSV 粘贴后先预览，再一次性写入期初持仓。</span>
-          </article>
-          <article className="recordItem">
-            <button aria-pressed={onboardingScenario === 'closed_summary'} className="scenarioButton" onClick={() => chooseOnboardingScenario('closed_summary')}>
-              我要补已清仓收益
-            </button>
-            <span>已赎回产品仍进入年度/月度总收益，但在当前持仓列表排后。</span>
-          </article>
+          ))}
         </div>
       </section>
-      <section className="panel openingWorkbenchPanel" aria-label="期初持仓工作区">
-        <h2>期初持仓</h2>
+      <section className="panel accountProductPanel onboardingStepPanel" aria-label="账户建账工作区">
+        <h2>第 1 步：账户</h2>
+        <p className="helperText">先创建或选择账户；账户决定持仓归属、现金流位置和产品币种。</p>
+        {accounts.length === 0 && <p className="helperText">还没有账户，先在第 1 步创建账户。</p>}
+        {accountStatus && <p role="status">{accountStatus}</p>}
+        <div className="formGrid">
+          <label>
+            初始化导入使用账户
+            <select
+              value={isCreatingOnboardingAccount ? NEW_ACCOUNT_OPTION : effectiveOpeningAccountId}
+              onChange={(event) => {
+                const nextAccountId = event.target.value;
+                if (nextAccountId === NEW_ACCOUNT_OPTION) {
+                  setOnboardingAccountSelection(NEW_ACCOUNT_OPTION);
+                  setOpeningAccountId('');
+                  setNewProductAccountId('');
+                  setClosedAccountId('');
+                  setOpeningProductSelection(NEW_PRODUCT_OPTION);
+                  setClosedProductSelection(NEW_PRODUCT_OPTION);
+                  return;
+                }
+                const nextAccount = accounts.find((account) => account.id === nextAccountId) as Account;
+                setOnboardingAccountSelection(nextAccountId);
+                setOpeningAccountId(nextAccountId);
+                setNewProductAccountId(nextAccountId);
+                setClosedAccountId(nextAccountId);
+                setOpeningProductSelection(NEW_PRODUCT_OPTION);
+                setClosedProductSelection(NEW_PRODUCT_OPTION);
+                setOpeningCurrency(nextAccount.baseCurrency);
+                setNewProductCurrency(nextAccount.baseCurrency);
+                setClosedCurrency(nextAccount.baseCurrency);
+              }}
+            >
+              {accounts.map((account) => (
+                <option value={account.id} key={`onboarding-selected-account-${account.id}`}>
+                  {account.name}
+                </option>
+              ))}
+              <option value={NEW_ACCOUNT_OPTION}>{accounts.length === 0 ? '新建账户' : '新建账户'}</option>
+            </select>
+          </label>
+          {!isCreatingOnboardingAccount && selectedOpeningAccount ? (
+            <>
+              {accountReadonlyFields(selectedOpeningAccount, '已有账户').map((field) => (
+                <label key={`onboarding-existing-account-${field.label}`}>
+                  {field.label}
+                  <input value={field.value} readOnly />
+                </label>
+              ))}
+            </>
+          ) : (
+            <>
+              <label>
+                账户名称
+                <input value={accountName} onChange={(event) => setAccountName(event.target.value)} />
+              </label>
+              <label>
+                账户类型
+                <select
+                  value={accountType}
+                  onChange={(event) => {
+                    const nextType = event.target.value;
+                    setAccountType(nextType);
+                    setOnboardingAccountFeeRule(defaultFundFeeRuleForAccountType(nextType));
+                    setOnboardingAccountStockFeeRule(defaultStockFeeRuleForAccountType(nextType));
+                  }}
+                >
+                  <option value="fund_platform">基金平台</option>
+                  <option value="brokerage">证券账户</option>
+                  <option value="bank_wealth">银行理财</option>
+                  <option value="cash">现金账户</option>
+                </select>
+              </label>
+              <label>
+                账户币种
+                <select value={accountBaseCurrency} onChange={(event) => setAccountBaseCurrency(event.target.value as 'CNY' | 'USD')}>
+                  <option value="CNY">CNY</option>
+                  <option value="USD">USD</option>
+                </select>
+              </label>
+              <label>
+                基金默认手续费规则
+                <select value={onboardingAccountFeeRule} onChange={(event) => setOnboardingAccountFeeRule(event.target.value as FeeRule)}>
+                  {feeRuleOptions('account').map((option) => (
+                    <option value={option.value} key={`onboarding-account-fee-${option.value}`}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {onboardingAccountFeeRule === 'custom_rate' && (
+                <label>
+                  基金自定义费率（%）
+                  <input value={onboardingAccountFundFeeRate} onChange={(event) => setOnboardingAccountFundFeeRate(event.target.value)} />
+                </label>
+              )}
+              <label>
+                股票/场内默认手续费规则
+                <select value={onboardingAccountStockFeeRule} onChange={(event) => setOnboardingAccountStockFeeRule(event.target.value as FeeRule)}>
+                  {feeRuleOptions('account').map((option) => (
+                    <option value={option.value} key={`onboarding-stock-fee-${option.value}`}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {onboardingAccountStockFeeRule === 'custom_rate' && (
+                <label>
+                  股票/场内自定义费率（%）
+                  <input value={onboardingAccountStockFeeRate} onChange={(event) => setOnboardingAccountStockFeeRate(event.target.value)} />
+                </label>
+              )}
+            </>
+          )}
+        </div>
+        {isCreatingOnboardingAccount && <button onClick={() => void createAccount()}>创建账户</button>}
+      </section>
+      <section className={`panel productSetupPanel onboardingStepPanel ${showProductSetup ? '' : 'inactiveOnboardingModule'}`} aria-label={showProductSetup ? '产品建账工作区' : undefined}>
+        <h2>第 2 步：产品</h2>
+        <p className="helperText">已有产品可以先建在这里；也可以在第 3 步导入期初持仓时随持仓自动创建。</p>
+        {accounts.length === 0 && <p className="helperText">账户建立后，再选择产品和导入持仓。</p>}
+        {productStatus && <p role="status">{productStatus}</p>}
+        <div className="formGrid">
+          <label>
+            初始化导入使用产品
+            <select value={effectiveOpeningProductSelection} onChange={(event) => setOpeningProductSelection(event.target.value)}>
+              {openingProductsForAccount.map((product) => (
+                <option value={product.id} key={`opening-selected-product-${product.id}`}>
+                  {product.name}
+                </option>
+              ))}
+              <option value={NEW_PRODUCT_OPTION}>新建产品</option>
+            </select>
+          </label>
+          {selectedOpeningProduct ? (
+            <>
+              {productReadonlyFields(selectedOpeningProduct, accounts, '已有产品').map((field) => (
+                <label key={`opening-existing-${field.label}`}>
+                  {field.label}
+                  <input value={field.value} readOnly />
+                </label>
+              ))}
+            </>
+          ) : (
+            <>
+              <label>
+                新产品名称
+                <input value={newProductName} onChange={(event) => setNewProductName(event.target.value)} />
+              </label>
+              <label>
+                新产品代码
+                <span className="inputActionRow">
+                  <input placeholder="基金代码、股票代码或 ETF 代码" value={newProductCode} onChange={(event) => setNewProductCode(event.target.value)} />
+                  <button type="button" className="fieldActionButton" onClick={() => void applyNewProductCodeMetadata()}>根据代码获取</button>
+                </span>
+              </label>
+              <label>
+                新产品归属账户
+                <select value={effectiveNewProductAccountId} onChange={(event) => setNewProductAccountId(event.target.value)}>
+                  {accounts.map((account) => (
+                    <option value={account.id} key={`new-product-account-${account.id}`}>
+                      {account.name}
+                    </option>
+                  ))}
+                  {accounts.length === 0 && <option value="">请先创建账户</option>}
+                </select>
+              </label>
+              <label>
+                新产品类型
+                <select
+                  value={newProductKind}
+                onChange={(event) => {
+                  const nextKind = event.target.value as ProductKind;
+                  setNewProductKind(nextKind);
+                  setNewProductMarket(defaultMarketForProductKind(nextKind));
+                  setNewProductValuationSource(defaultValuationSourceForProductKind(nextKind));
+                }}
+                >
+                  <option value="off_exchange_fund">场外基金</option>
+                  <option value="exchange_traded_fund">场内基金</option>
+                  <option value="stock">股票</option>
+                  <option value="bank_wealth">银行理财</option>
+                  <option value="cash">现金</option>
+                </select>
+              </label>
+              <label>
+                新产品币种
+                <select value={newProductCurrency} onChange={(event) => setNewProductCurrency(event.target.value as 'CNY' | 'USD')}>
+                  <option value="CNY">CNY</option>
+                  <option value="USD">USD</option>
+                </select>
+              </label>
+              <label>
+                新产品市场/渠道
+                <select value={newProductMarket} onChange={(event) => setNewProductMarket(event.target.value as ProductMarket)}>
+                  {productMarketOptions().map((option) => (
+                    <option value={option.value} key={`new-product-market-${option.value}`}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                新产品估值方式
+                <select value={newProductValuationSource} onChange={(event) => setNewProductValuationSource(event.target.value as ValuationSource)}>
+                  <option value="auto">自动刷新净值/行情</option>
+                  <option value="manual">手动估值</option>
+                </select>
+              </label>
+              <label>
+                新产品手续费规则
+                <select value={newProductFeeRule} onChange={(event) => setNewProductFeeRule(event.target.value as ProductFeeRuleInput)}>
+                  {productFeeRuleOptions().map((option) => (
+                    <option value={option.value} key={`new-product-fee-${option.value}`}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {newProductFeeRule === 'custom_rate' && (
+                <label>
+                  新产品自定义费率（%）
+                  <input value={newProductFeeRate} onChange={(event) => setNewProductFeeRate(event.target.value)} />
+                </label>
+              )}
+            </>
+          )}
+        </div>
+        {!selectedOpeningProduct && <button onClick={() => void createProduct()}>创建产品</button>}
+      </section>
+      <section className={`panel openingWorkbenchPanel ${showOpeningPosition ? '' : 'inactiveOnboardingModule'}`} aria-label={showOpeningPosition ? '期初持仓工作区' : undefined}>
+        <h2>第 3 步：期初持仓</h2>
+        <p className="helperText">完成账户后，把建账日已经持有的产品登记为 opening_position 起点；份额、总市值、单位净值任意填写两项即可。</p>
         {status && <p role="status">{status}</p>}
         <div className="formGrid">
           <label>
             建账日期
             <input type="date" value={openingDate} onChange={(event) => setOpeningDate(event.target.value)} />
           </label>
-          <label>
-            产品名称
-            <input value={productName} onChange={(event) => setProductName(event.target.value)} />
-          </label>
-          {openingUsesQuantity && (
+          {selectedOpeningProduct ? (
+            <label>
+              期初产品
+              <input value={`${selectedOpeningProduct.name} · ${kindLabelForProduct(selectedOpeningProduct.kind)} · ${selectedOpeningProduct.currency}`} readOnly />
+            </label>
+          ) : (
+            <>
+              <label>
+                产品名称
+                <input value={productName} onChange={(event) => setProductName(event.target.value)} />
+              </label>
+              <label>
+                期初产品代码
+                <span className="inputActionRow">
+                  <input placeholder="可用于后续自动净值/行情刷新" value={openingProductCode} onChange={(event) => setOpeningProductCode(event.target.value)} />
+                  <button type="button" className="fieldActionButton" onClick={() => void applyOpeningProductCodeMetadata()}>根据代码获取</button>
+                </span>
+              </label>
+            </>
+          )}
+          {openingUsesQuantityForScenario && (
             <label>
               期初份额/数量
-              <input value={openingQuantity} onChange={(event) => setOpeningQuantity(event.target.value)} />
+              <input value={openingUiValues.quantity} readOnly={openingUiValues.derivedField === 'quantity'} onChange={(event) => setOpeningQuantity(event.target.value)} />
             </label>
           )}
-          {openingUsesQuantity && (
+          {openingUsesQuantityForScenario && (
             <label>
               期初单位净值
-              <input value={openingUnitNetValue} onChange={(event) => setOpeningUnitNetValue(event.target.value)} />
+              <input value={openingUiValues.unitValue} readOnly={openingUiValues.derivedField === 'unitValue'} onChange={(event) => setOpeningUnitValue(event.target.value)} />
             </label>
           )}
           <label>
             当前市值
-            <input value={marketValue} onChange={(event) => setMarketValue(event.target.value)} />
+            <input value={openingUiValues.marketValue} readOnly={openingUiValues.derivedField === 'marketValue'} onChange={(event) => setMarketValue(event.target.value)} />
           </label>
           {openingUsesCostBasis && (
             <label>
@@ -890,7 +1881,13 @@ function Onboarding({
           )}
           <label>
             期初归属账户
-            <select value={effectiveOpeningAccountId} onChange={(event) => setOpeningAccountId(event.target.value)}>
+            <select
+              value={effectiveOpeningAccountId}
+              onChange={(event) => {
+                setOpeningAccountId(event.target.value);
+                setOpeningProductSelection(NEW_PRODUCT_OPTION);
+              }}
+            >
               {accounts.map((account) => (
                 <option value={account.id} key={`opening-account-${account.id}`}>
                   {account.name}
@@ -899,91 +1896,73 @@ function Onboarding({
               {accounts.length === 0 && <option value="">请先创建账户</option>}
             </select>
           </label>
-          <label>
-            期初产品类型
-            <select value={openingProductKind} onChange={(event) => setOpeningProductKind(event.target.value as ProductKind)}>
-              <option value="off_exchange_fund">场外基金</option>
-              <option value="exchange_traded_fund">场内基金</option>
-              <option value="stock">股票</option>
-              <option value="bank_wealth">银行理财</option>
-              <option value="cash">现金</option>
-            </select>
-          </label>
-          <label>
-            期初产品币种
-            <select value={openingCurrency} onChange={(event) => setOpeningCurrency(event.target.value as 'CNY' | 'USD')}>
-              <option value="CNY">CNY</option>
-              <option value="USD">USD</option>
-            </select>
-          </label>
+          {!selectedOpeningProduct && (
+            <>
+              <label>
+                期初产品类型
+                <select
+                  value={openingProductKind}
+                  onChange={(event) => {
+                    const nextKind = event.target.value as ProductKind;
+                    setOpeningProductKind(nextKind);
+                    setOpeningProductMarket(defaultMarketForProductKind(nextKind));
+                    setOpeningProductValuationSource(defaultValuationSourceForProductKind(nextKind));
+                  }}
+                >
+                  <option value="off_exchange_fund">场外基金</option>
+                  <option value="exchange_traded_fund">场内基金</option>
+                  <option value="stock">股票</option>
+                  <option value="bank_wealth">银行理财</option>
+                  <option value="cash">现金</option>
+                </select>
+              </label>
+              <label>
+                期初产品币种
+                <select value={openingCurrency} onChange={(event) => setOpeningCurrency(event.target.value as 'CNY' | 'USD')}>
+                  <option value="CNY">CNY</option>
+                  <option value="USD">USD</option>
+                </select>
+              </label>
+              <label>
+                期初产品市场/渠道
+                <select value={openingProductMarket} onChange={(event) => setOpeningProductMarket(event.target.value as ProductMarket)}>
+                  {productMarketOptions().map((option) => (
+                    <option value={option.value} key={`opening-market-${option.value}`}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                期初产品估值方式
+                <select value={openingProductValuationSource} onChange={(event) => setOpeningProductValuationSource(event.target.value as ValuationSource)}>
+                  <option value="auto">自动刷新净值/行情</option>
+                  <option value="manual">手动估值</option>
+                </select>
+              </label>
+              <label>
+                期初产品手续费规则
+                <select value={openingProductFeeRule} onChange={(event) => setOpeningProductFeeRule(event.target.value as ProductFeeRuleInput)}>
+                  {productFeeRuleOptions().map((option) => (
+                    <option value={option.value} key={`opening-fee-${option.value}`}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {openingProductFeeRule === 'custom_rate' && (
+                <label>
+                  期初产品自定义费率（%）
+                  <input value={openingProductFeeRate} onChange={(event) => setOpeningProductFeeRate(event.target.value)} />
+                </label>
+              )}
+            </>
+          )}
         </div>
         <button title="创建 opening_position 起点，不会伪造成历史买入" onClick={() => void importOpeningPosition()}>导入期初持仓</button>
       </section>
-      <section className="panel accountProductPanel">
-        <h2>账户与产品</h2>
-        {accountStatus && <p role="status">{accountStatus}</p>}
-        {productStatus && <p role="status">{productStatus}</p>}
-        <div className="formGrid">
-          <label>
-            账户名称
-            <input value={accountName} onChange={(event) => setAccountName(event.target.value)} />
-          </label>
-          <label>
-            账户类型
-            <select value={accountType} onChange={(event) => setAccountType(event.target.value)}>
-              <option value="fund_platform">基金平台</option>
-              <option value="brokerage">证券账户</option>
-              <option value="bank_wealth">银行理财</option>
-              <option value="cash">现金账户</option>
-            </select>
-          </label>
-          <label>
-            账户币种
-            <select value={accountBaseCurrency} onChange={(event) => setAccountBaseCurrency(event.target.value as 'CNY' | 'USD')}>
-              <option value="CNY">CNY</option>
-              <option value="USD">USD</option>
-            </select>
-          </label>
-          <label>
-            新产品名称
-            <input value={newProductName} onChange={(event) => setNewProductName(event.target.value)} />
-          </label>
-          <label>
-            新产品归属账户
-            <select value={effectiveNewProductAccountId} onChange={(event) => setNewProductAccountId(event.target.value)}>
-              {accounts.map((account) => (
-                <option value={account.id} key={`new-product-account-${account.id}`}>
-                  {account.name}
-                </option>
-              ))}
-              {accounts.length === 0 && <option value="">请先创建账户</option>}
-            </select>
-          </label>
-          <label>
-            新产品类型
-            <select value={newProductKind} onChange={(event) => setNewProductKind(event.target.value)}>
-              <option value="off_exchange_fund">场外基金</option>
-              <option value="exchange_traded_fund">场内基金</option>
-              <option value="stock">股票</option>
-              <option value="bank_wealth">银行理财</option>
-              <option value="cash">现金</option>
-            </select>
-          </label>
-          <label>
-            新产品币种
-            <select value={newProductCurrency} onChange={(event) => setNewProductCurrency(event.target.value as 'CNY' | 'USD')}>
-              <option value="CNY">CNY</option>
-              <option value="USD">USD</option>
-            </select>
-          </label>
-        </div>
-        <div className="buttonRow">
-          <button onClick={() => void createAccount()}>创建账户</button>
-          <button onClick={() => void createProduct()}>创建产品</button>
-        </div>
-      </section>
-      <section className="panel batchImportPanel" aria-label="批量导入工作区">
-        <h2>批量导入</h2>
+      <section className={`panel batchImportPanel ${showBatchImport ? '' : 'inactiveOnboardingModule'}`} aria-label={showBatchImport ? '批量导入工作区' : undefined}>
+        <h2>第 4 步：批量导入</h2>
         <p className="helperText">批量导入前建议先备份本地 SQLite 数据库；导入会一次写入多条期初持仓。</p>
         <p className="helperText">{formatOnboardingBackupStatus(localBackups)}</p>
         {backupStatus && <p role="status">{backupStatus}</p>}
@@ -1058,13 +2037,20 @@ function Onboarding({
           </div>
         )}
       </section>
-      <section className="panel closedSummaryPanel">
+      <section className={`panel closedSummaryPanel ${showClosedSummary ? '' : 'inactiveOnboardingModule'}`} aria-label={showClosedSummary ? '已清仓收益工作区' : undefined}>
         <h2>已清仓收益汇总</h2>
         {closedStatus && <p role="status">{closedStatus}</p>}
         <div className="formGrid">
           <label>
-            已清仓产品名称
-            <input value={closedProductName} onChange={(event) => setClosedProductName(event.target.value)} />
+            已清仓使用产品
+            <select value={effectiveClosedProductSelection} onChange={(event) => setClosedProductSelection(event.target.value)}>
+              {closedProductsForAccount.map((product) => (
+                <option value={product.id} key={`closed-selected-product-${product.id}`}>
+                  {product.name}
+                </option>
+              ))}
+              <option value={NEW_PRODUCT_OPTION}>新建已清仓产品</option>
+            </select>
           </label>
           <label>
             已清仓到账金额
@@ -1080,7 +2066,13 @@ function Onboarding({
           </label>
           <label>
             已清仓归属账户
-            <select value={effectiveClosedAccountId} onChange={(event) => setClosedAccountId(event.target.value)}>
+            <select
+              value={effectiveClosedAccountId}
+              onChange={(event) => {
+                setClosedAccountId(event.target.value);
+                setClosedProductSelection(NEW_PRODUCT_OPTION);
+              }}
+            >
               {accounts.map((account) => (
                 <option value={account.id} key={`closed-account-${account.id}`}>
                   {account.name}
@@ -1089,23 +2081,84 @@ function Onboarding({
               {accounts.length === 0 && <option value="">请先创建账户</option>}
             </select>
           </label>
-          <label>
-            已清仓产品类型
-            <select value={closedProductKind} onChange={(event) => setClosedProductKind(event.target.value as ProductKind)}>
-              <option value="off_exchange_fund">场外基金</option>
-              <option value="exchange_traded_fund">场内基金</option>
-              <option value="stock">股票</option>
-              <option value="bank_wealth">银行理财</option>
-              <option value="cash">现金</option>
-            </select>
-          </label>
-          <label>
-            已清仓币种
-            <select value={closedCurrency} onChange={(event) => setClosedCurrency(event.target.value as 'CNY' | 'USD')}>
-              <option value="CNY">CNY</option>
-              <option value="USD">USD</option>
-            </select>
-          </label>
+          {selectedClosedProduct ? (
+            <>
+              {productReadonlyFields(selectedClosedProduct, accounts, '已有已清仓产品').map((field) => (
+                <label key={`closed-existing-${field.label}`}>
+                  {field.label}
+                  <input value={field.value} readOnly />
+                </label>
+              ))}
+            </>
+          ) : (
+            <>
+              <label>
+                已清仓产品名称
+                <input value={closedProductName} onChange={(event) => setClosedProductName(event.target.value)} />
+              </label>
+              <label>
+                已清仓产品代码
+                <input placeholder="可选：基金/股票/ETF 代码" value={closedProductCode} onChange={(event) => setClosedProductCode(event.target.value)} />
+              </label>
+              <label>
+                已清仓产品类型
+                <select
+                  value={closedProductKind}
+                  onChange={(event) => {
+                    const nextKind = event.target.value as ProductKind;
+                    setClosedProductKind(nextKind);
+                    setClosedProductMarket(defaultMarketForProductKind(nextKind));
+                  }}
+                >
+                  <option value="off_exchange_fund">场外基金</option>
+                  <option value="exchange_traded_fund">场内基金</option>
+                  <option value="stock">股票</option>
+                  <option value="bank_wealth">银行理财</option>
+                  <option value="cash">现金</option>
+                </select>
+              </label>
+              <label>
+                已清仓币种
+                <select value={closedCurrency} onChange={(event) => setClosedCurrency(event.target.value as 'CNY' | 'USD')}>
+                  <option value="CNY">CNY</option>
+                  <option value="USD">USD</option>
+                </select>
+              </label>
+              <label>
+                已清仓市场/渠道
+                <select value={closedProductMarket} onChange={(event) => setClosedProductMarket(event.target.value as ProductMarket)}>
+                  {productMarketOptions().map((option) => (
+                    <option value={option.value} key={`closed-market-${option.value}`}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                已清仓估值方式
+                <select value={closedProductValuationSource} onChange={(event) => setClosedProductValuationSource(event.target.value as ValuationSource)}>
+                  <option value="manual">手动估值</option>
+                  <option value="auto">自动刷新净值/行情</option>
+                </select>
+              </label>
+              <label>
+                已清仓手续费规则
+                <select value={closedProductFeeRule} onChange={(event) => setClosedProductFeeRule(event.target.value as ProductFeeRuleInput)}>
+                  {productFeeRuleOptions().map((option) => (
+                    <option value={option.value} key={`closed-fee-${option.value}`}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {closedProductFeeRule === 'custom_rate' && (
+                <label>
+                  已清仓自定义费率（%）
+                  <input value={closedProductFeeRate} onChange={(event) => setClosedProductFeeRate(event.target.value)} />
+                </label>
+              )}
+            </>
+          )}
         </div>
         <p className="helperText">用于把建账前已赎回产品的收益纳入月度、年度和全周期统计，不要求逐笔补历史。</p>
         {closedProfitPreview && <p>已清仓收益预览：{closedProfitPreview}</p>}
@@ -1311,7 +2364,11 @@ function upsertById<T extends { id: string }>(currentItems: T[], nextItems: T[])
 }
 
 function sortProductsForRecordDetails(products: Product[]): Product[] {
-  return [...products].sort((a, b) => Number(a.status === 'closed') - Number(b.status === 'closed'));
+  return [...products].sort((a, b) =>
+    Number(a.archived === true) - Number(b.archived === true) ||
+    Number(a.status === 'closed') - Number(b.status === 'closed') ||
+    a.name.localeCompare(b.name)
+  );
 }
 
 function onboardingScenarioLabel(scenario: OnboardingScenario): string {
@@ -1322,6 +2379,31 @@ function onboardingScenarioLabel(scenario: OnboardingScenario): string {
     closed_summary: '已清仓收益'
   };
   return labels[scenario];
+}
+
+function onboardingScenarioOptions(): Array<{ value: OnboardingScenario; label: string; title: string }> {
+  return [
+    {
+      value: 'known_cost',
+      label: '我已经持有产品',
+      title: '适合已经持有产品，并且知道建账日份额、市值、历史成本；会建立 opening_position 起点。'
+    },
+    {
+      value: 'market_value_only',
+      label: '我只有当前市值',
+      title: '适合只知道当前市值，不知道份额和历史成本；只计算建账后的收益，后续可补成本。'
+    },
+    {
+      value: 'batch',
+      label: '我要批量导入',
+      title: '适合从 Excel 或 CSV 一次导入多条期初持仓；先预览，通过后再写入。'
+    },
+    {
+      value: 'closed_summary',
+      label: '我要补已清仓收益',
+      title: '适合补录已经卖出或赎回的产品收益，只填写到账金额和成本即可纳入历史收益。'
+    }
+  ];
 }
 
 function pendingEntryLabel(entry: PendingEntry, products: Product[], recurringPlans: RecurringPlan[]): string {
@@ -1391,6 +2473,7 @@ function dataQualityIssueEventId(issue: DataQualityIssue): string | undefined {
 }
 
 function Overview({
+  mode = 'overview',
   summary,
   accounts,
   products,
@@ -1408,6 +2491,7 @@ function Overview({
   onStartOnboarding,
   onOpenTasks
 }: {
+  mode?: 'overview' | 'quickRecord';
   summary: PortfolioSummary;
   accounts: Account[];
   products: Product[];
@@ -1437,10 +2521,16 @@ function Overview({
   const [quickProductMode, setQuickProductMode] = useState<'existing' | 'new'>('existing');
   const [selectedAccountId, setSelectedAccountId] = useState('');
   const [quickNewProductName, setQuickNewProductName] = useState('新产品');
+  const [quickNewProductCode, setQuickNewProductCode] = useState('');
   const [quickNewProductKind, setQuickNewProductKind] = useState<ProductKind>('off_exchange_fund');
   const [quickNewProductCurrency, setQuickNewProductCurrency] = useState<'CNY' | 'USD'>('CNY');
   const [quickNewProductAccountId, setQuickNewProductAccountId] = useState('');
+  const [quickNewProductMarket, setQuickNewProductMarket] = useState<ProductMarket>('CN_FUND');
+  const [quickNewProductValuationSource, setQuickNewProductValuationSource] = useState<ValuationSource>('auto');
+  const [quickNewProductFeeRule, setQuickNewProductFeeRule] = useState<ProductFeeRuleInput>('inherit');
+  const [quickNewProductFeeRate, setQuickNewProductFeeRate] = useState('');
   const [feeRule, setFeeRule] = useState<FeeRule>('fund_channel_0.12%');
+  const [quickCustomFeeRate, setQuickCustomFeeRate] = useState('');
   const [valuationConfirmed, setValuationConfirmed] = useState(false);
   const [valuationReadiness, setValuationReadiness] = useState<ValuationReadiness | null>(null);
   const [quickRecordStatus, setQuickRecordStatus] = useState('');
@@ -1452,15 +2542,17 @@ function Overview({
   const [recurringFrequency, setRecurringFrequency] = useState<RecurringPlan['frequency']>('monthly');
   const [recurringNextDate, setRecurringNextDate] = useState(asOfDate);
   const [recurringStatus, setRecurringStatus] = useState('');
+  const [feeRuleOverride, setFeeRuleOverride] = useState(false);
   const isEmptyPortfolio = products.length === 0 && summary.onboardingProgress.totalProducts === 0;
   const portfolioComposition = createPortfolioComposition(ranking);
   const parsedAmount = Number(quickAmount || 0);
-  const netAmount = calculateNetAmount(parsedAmount, recordType, feeRule);
+  const quickFeeRate = feeRule === 'custom_rate' ? percentInputToRate(quickCustomFeeRate) : undefined;
+  const netAmount = calculateNetAmount(parsedAmount, recordType, feeRule, quickFeeRate);
   const isTradeRecord = recordType === 'buy' || recordType === 'redeem';
   const isAccountCashFlow = recordType === 'deposit' || recordType === 'withdrawal';
   const isValuationRecord = recordType === 'valuation';
   const isRedeemRecord = recordType === 'redeem';
-  const openProducts = products.filter((product) => product.status === 'open');
+  const openProducts = products.filter((product) => product.status === 'open' && product.archived !== true);
   const selectableProducts = openProducts.filter((product) => product.kind !== 'cash');
   const hasSelectableProducts = selectableProducts.length > 0;
   const productSelectValue = selectedProductId && selectedProductId !== NEW_PRODUCT_OPTION ? selectedProductId : selectableProducts[0]?.id || NEW_PRODUCT_OPTION;
@@ -1477,7 +2569,9 @@ function Overview({
         name: quickNewProductDisplayName,
         kind: quickNewProductKind,
         currency: quickNewProductCurrency,
-        status: 'open' as const
+        status: 'open' as const,
+        feeRule: quickNewProductFeeRule === 'inherit' ? undefined : quickNewProductFeeRule,
+        feeRate: quickNewProductFeeRule === 'custom_rate' ? percentInputToRate(quickNewProductFeeRate) : undefined
       }
     : selectedProduct;
   const quickAmountIsValid = Number.isFinite(parsedAmount) && parsedAmount > 0;
@@ -1515,8 +2609,16 @@ function Overview({
     : `${kindLabelForProduct(quickProductForDefaults!.kind)} · ${quickProductForDefaults!.currency}`;
 
   useEffect(() => {
-    setFeeRule((currentFeeRule) => currentFeeRule === 'manual_net' ? currentFeeRule : defaultFeeRuleForProduct(quickProductForDefaults, accounts));
-  }, [quickProductForDefaults?.id, quickProductForDefaults?.kind, quickProductForDefaults?.accountId, accounts]);
+    if (feeRuleOverride) {
+      return;
+    }
+    const nextRule = defaultFeeRuleForProduct(quickProductForDefaults, accounts);
+    const nextRate = defaultFeeRateForProduct(quickProductForDefaults, accounts);
+    if (nextRule === 'custom_rate') {
+      setQuickCustomFeeRate(rateToPercentInput(nextRate));
+    }
+    setFeeRule(nextRule);
+  }, [feeRuleOverride, quickProductForDefaults?.id, quickProductForDefaults?.kind, quickProductForDefaults?.accountId, quickProductForDefaults?.feeRule, quickProductForDefaults?.feeRate, accounts]);
 
   useEffect(() => {
     if (isCreatingQuickProduct && selectedAccount) {
@@ -1668,6 +2770,10 @@ function Overview({
       setQuickRecordStatus('新产品币种必须和归属账户币种一致');
       return;
     }
+    if (isCreatingQuickProduct && quickNewProductValuationSource === 'auto' && productRequiresCode(quickNewProductKind) && quickNewProductCode.trim() === '') {
+      setQuickRecordStatus('请填写产品代码，或改为手动估值');
+      return;
+    }
 
     const quickProduct: Product | undefined = isCreatingQuickProduct
       ? {
@@ -1676,7 +2782,13 @@ function Overview({
           name: quickNewProductDisplayName,
           kind: quickNewProductKind,
           currency: quickNewProductCurrency,
-          status: 'open'
+          status: 'open',
+          code: normalizedOptionalText(quickNewProductCode),
+          market: quickNewProductMarket,
+          valuationSource: quickNewProductValuationSource,
+          providerSymbol: quickNewProductValuationSource === 'auto' ? providerSymbolForProduct(quickNewProductMarket, quickNewProductCode) : undefined,
+          feeRule: quickNewProductFeeRule === 'inherit' ? undefined : quickNewProductFeeRule,
+          feeRate: quickNewProductFeeRule === 'custom_rate' ? percentInputToRate(quickNewProductFeeRate) : undefined
         }
       : selectedProduct;
 
@@ -1696,6 +2808,7 @@ function Overview({
       setQuickProductMode('existing');
     }
     const quickLedgerEventType = recordType === 'redeem' && isExchangeTradedProduct(quickProduct) ? 'sell' : recordType;
+    const quickFeeAmount = recordType === 'buy' ? roundMoney(parsedAmount - netAmount) : undefined;
 
     const response = await fetch('/api/ledger-events', {
       method: 'POST',
@@ -1711,6 +2824,9 @@ function Overview({
         marketValue: isValuationRecord ? roundMoney(parsedAmount) : undefined,
         quantity: estimatedQuantity,
         feeRule: recordType === 'buy' ? feeRule : undefined,
+        feeRate: recordType === 'buy' && feeRule === 'custom_rate' ? quickFeeRate : undefined,
+        feeAmount: quickFeeAmount,
+        grossAmount: recordType === 'buy' ? roundMoney(parsedAmount) : undefined,
         dataQuality: usesEstimatedQuantity ? 'manual_estimate' : undefined
       })
     });
@@ -1724,12 +2840,12 @@ function Overview({
   }
 
   return (
-    <main className="pageSurface">
+    <main className={`pageSurface ${mode === 'quickRecord' ? 'quickRecordStandalonePage' : 'overviewPage'}`}>
       <header className="pageHeader portfolioHeroHeader">
         <div className="heroIntro">
-          <span className="eyebrow">本地投资账本</span>
-          <h1>投资总览</h1>
-          <span className="heroSubline">只看投资账户、持仓和收益，不混入日常消费。</span>
+          <span className="eyebrow">{mode === 'quickRecord' ? '日常流水' : '本地投资账本'}</span>
+          <h1>{mode === 'quickRecord' ? '快速记录' : '投资总览'}</h1>
+          <span className="heroSubline">{mode === 'quickRecord' ? '集中登记入金、出金、买入、卖出/赎回和估值。' : '只看投资账户、持仓和收益，不混入日常消费。'}</span>
         </div>
         <div className="portfolioHeaderRight">
           {isEmptyPortfolio ? (
@@ -1937,8 +3053,8 @@ function Overview({
         </section>
       )}
 
-      <section className="panel actionPanel commandPanel" aria-label="快速记录指挥区">
-        <h2>快速记录</h2>
+      <section className={`panel actionPanel commandPanel ${mode === 'quickRecord' ? '' : 'overviewQuickRecordCompat'}`} aria-label={mode === 'quickRecord' ? '快速记录指挥区' : undefined}>
+        {mode === 'quickRecord' && <h2>本次记录</h2>}
         <div className="sectionTitle">
           <span>本次记录</span>
           <span className="iconHint" title="先选记录对象，再选择记录动作；买入、估值和卖出/赎回会写入当前产品，入金和出金只写入账户。">
@@ -2016,10 +3132,14 @@ function Overview({
                 </select>
               </label>
               {!isCreatingQuickProduct && (
-                <label>
-                  账户
-                  <input value={selectedProduct!.accountId} readOnly />
-                </label>
+                <>
+                  {productReadonlyFields(selectedProduct!, accounts, '快速记录产品').map((field) => (
+                    <label key={`quick-existing-${field.label}`}>
+                      {field.label}
+                      <input value={field.value} readOnly />
+                    </label>
+                  ))}
+                </>
               )}
               {isCreatingQuickProduct && (
                 <>
@@ -2029,6 +3149,14 @@ function Overview({
                       placeholder="填写产品名称或代码"
                       value={quickNewProductName}
                       onChange={(event) => setQuickNewProductName(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    新产品代码
+                    <input
+                      placeholder="基金代码、股票代码或 ETF 代码"
+                      value={quickNewProductCode}
+                      onChange={(event) => setQuickNewProductCode(event.target.value)}
                     />
                   </label>
                   <label>
@@ -2043,7 +3171,15 @@ function Overview({
                   </label>
                   <label>
                     新产品类型
-                    <select value={quickNewProductKind} onChange={(event) => setQuickNewProductKind(event.target.value as ProductKind)}>
+                    <select
+                      value={quickNewProductKind}
+                      onChange={(event) => {
+                        const nextKind = event.target.value as ProductKind;
+                        setQuickNewProductKind(nextKind);
+                        setQuickNewProductMarket(defaultMarketForProductKind(nextKind));
+                        setQuickNewProductValuationSource(defaultValuationSourceForProductKind(nextKind));
+                      }}
+                    >
                       <option value="bank_wealth">银行理财</option>
                       <option value="off_exchange_fund">场外基金</option>
                       <option value="exchange_traded_fund">场内基金</option>
@@ -2057,6 +3193,39 @@ function Overview({
                       <option value="USD">美元 USD</option>
                     </select>
                   </label>
+                  <label>
+                    新产品市场/渠道
+                    <select value={quickNewProductMarket} onChange={(event) => setQuickNewProductMarket(event.target.value as ProductMarket)}>
+                      {productMarketOptions().map((option) => (
+                        <option value={option.value} key={`quick-product-market-${option.value}`}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    新产品估值方式
+                    <select value={quickNewProductValuationSource} onChange={(event) => setQuickNewProductValuationSource(event.target.value as ValuationSource)}>
+                      <option value="auto">自动刷新净值/行情</option>
+                      <option value="manual">手动估值</option>
+                    </select>
+                  </label>
+                  <label>
+                    新产品手续费规则
+                    <select value={quickNewProductFeeRule} onChange={(event) => setQuickNewProductFeeRule(event.target.value as ProductFeeRuleInput)}>
+                      {productFeeRuleOptions().map((option) => (
+                        <option value={option.value} key={`quick-product-fee-${option.value}`}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {quickNewProductFeeRule === 'custom_rate' && (
+                    <label>
+                      新产品自定义费率（%）
+                      <input value={quickNewProductFeeRate} onChange={(event) => setQuickNewProductFeeRate(event.target.value)} />
+                    </label>
+                  )}
                 </>
               )}
             </>
@@ -2103,12 +3272,27 @@ function Overview({
               )}
               <label>
                 手续费规则
-                <select value={feeRule} onChange={(event) => setFeeRule(event.target.value as FeeRule)}>
-                  <option value="fund_channel_0.12%">场外基金渠道费率 0.12%</option>
-                  <option value="brokerage_0.03%">股票账户默认费率 0.03%</option>
-                  <option value="manual_net">手动净额</option>
+                <select
+                  data-testid="quick-fee-rule-select"
+                  value={feeRule}
+                  onChange={(event) => {
+                    setFeeRule(event.target.value as FeeRule);
+                    setFeeRuleOverride(true);
+                  }}
+                >
+                  {feeRuleOptions('trade').map((option) => (
+                    <option value={option.value} key={`quick-fee-${option.value}`}>
+                      {option.label}
+                    </option>
+                  ))}
                 </select>
               </label>
+              {feeRule === 'custom_rate' && (
+                <label>
+                  本次自定义费率（%）
+                  <input value={quickCustomFeeRate} onChange={(event) => setQuickCustomFeeRate(event.target.value)} />
+                </label>
+              )}
             </>
           )}
         </div>
@@ -2210,7 +3394,7 @@ function Overview({
         <div className="formGrid">
           <label>
             定投产品
-            <select value={effectiveRecurringProductId} onChange={(event) => setSelectedRecurringProductId(event.target.value)}>
+            <select data-testid="recurring-product-select" value={effectiveRecurringProductId} onChange={(event) => setSelectedRecurringProductId(event.target.value)}>
               {selectableProducts.map((product) => (
                 <option value={product.id} key={`recurring-${product.id}`}>
                   {product.name}
@@ -2218,6 +3402,16 @@ function Overview({
               ))}
             </select>
           </label>
+          {selectedRecurringProduct && (
+            <>
+              {productReadonlyFields(selectedRecurringProduct, accounts, '定投产品').map((field) => (
+                <label key={`recurring-product-${field.label}`}>
+                  {field.label}
+                  <input value={field.value} readOnly />
+                </label>
+              ))}
+            </>
+          )}
           <label>
             定投金额
             <input value={recurringAmount} onChange={(event) => setRecurringAmount(event.target.value)} />
@@ -2262,13 +3456,15 @@ function Records({
   backups,
   focus,
   onDataChanged,
-  onStartOnboarding
+  onStartOnboarding,
+  onStartQuickRecord
 }: {
   products: Product[];
   backups: BackupSnapshot[];
   focus?: RecordFocus;
   onDataChanged: () => void;
   onStartOnboarding: () => void;
+  onStartQuickRecord: (productId: string, recordType: Extract<QuickRecordType, 'buy' | 'redeem' | 'valuation'>) => void;
 }) {
   const [revisionStatus, setRevisionStatus] = useState('');
   const [calibrationStatus, setCalibrationStatus] = useState('');
@@ -2597,8 +3793,17 @@ function Records({
               key={product.id}
             >
               <strong data-testid="record-product-name">{product.name}</strong>
-              <span>{product.status === 'open' ? '当前持仓' : '已赎回排后'}</span>
-              <button title="查看该产品的全部操作明细；当前持仓产品排在前面" onClick={() => setSelectedProductId(product.id)}>查看 {product.id}</button>
+              <span>{product.archived === true ? '已存档排后' : product.status === 'open' ? '当前持仓' : '已赎回排后'}</span>
+              <div className="buttonRow compactActionRow singleLineActionRow" aria-label={`${product.name} 记录入口`}>
+                <button aria-label={`查看 ${product.id}`} title="查看该产品的全部操作明细；当前持仓产品排在前面" onClick={() => setSelectedProductId(product.id)}>查看</button>
+                {product.status === 'open' && product.archived !== true && (
+                  <>
+                    <button title="回到快速记录并预选这个产品的买入动作" onClick={() => onStartQuickRecord(product.id, 'buy')}>买入</button>
+                    <button title="回到快速记录并预选这个产品的卖出或赎回动作" onClick={() => onStartQuickRecord(product.id, 'redeem')}>卖出</button>
+                    <button title="回到快速记录并预选这个产品的估值动作" onClick={() => onStartQuickRecord(product.id, 'valuation')}>估值</button>
+                  </>
+                )}
+              </div>
             </article>
           ))}
         </div>
@@ -3128,7 +4333,11 @@ function Sources({
 }) {
   const [providerStatus, setProviderStatus] = useState('');
   const [providerRefreshStatus, setProviderRefreshStatus] = useState('');
-  const dataSourceTrends = createDataSourceTrends(baselineDataPoints);
+  const [selectedSourceKind, setSelectedSourceKind] = useState('all');
+  const filteredBaselineDataPoints = selectedSourceKind === 'all'
+    ? baselineDataPoints
+    : baselineDataPoints.filter((point) => point.kind === selectedSourceKind);
+  const dataSourceTrends = createDataSourceTrends(filteredBaselineDataPoints);
 
   async function enableProvider(provider: ProviderConfig) {
     const updated = { ...provider, enabled: true };
@@ -3149,7 +4358,12 @@ function Sources({
     const response = await fetch('/api/providers/refresh', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ kinds: ['USD_CNY', 'CSI300_CLOSE', 'SP500_CLOSE', 'CN_SAVINGS_BOND_5Y'], dates: [asOfDate] })
+      body: JSON.stringify({
+        kinds: selectedSourceKind === 'all'
+          ? ['USD_CNY', 'SSE50_CLOSE', 'CSI300_CLOSE', 'SP500_CLOSE', 'NASDAQ100_CLOSE', 'CN_SAVINGS_BOND_5Y']
+          : [selectedSourceKind],
+        dates: [asOfDate]
+      })
     });
     if (response.ok) {
       const body = (await response.json()) as { inserted: number; skipped: number };
@@ -3207,21 +4421,20 @@ function Sources({
           <small>{providersMissingEnv.length === 0 ? '暂无阻塞' : providersMissingEnv.map((provider) => provider.envKeyName).join('，')}</small>
         </article>
       </section>
-      <div className="sourceWorkbench" aria-label="数据源工作区">
-      <section className="panel sourceCachePanel">
-        <h2 title="本地 SQLite 表 baseline_data_points，用来缓存指数、汇率和国债收益率等基准输入。">基准数据缓存</h2>
-        <div className="recordList">
-          {baselineDataPoints.map((point) => (
-            <article className="recordItem" key={point.id}>
-              <strong title={point.kind}>{baselinePointKindLabel(point.kind)}</strong>
-              <span>
-                {point.date} · {point.value} · {point.source}{fallbackSuffix(point.fallback)}
-              </span>
-            </article>
-          ))}
-        </div>
+      <section className="panel sourceSelectorPanel">
+        <label>
+          数据源筛选
+          <select value={selectedSourceKind} onChange={(event) => setSelectedSourceKind(event.target.value)}>
+            {dataSourceFilterOptions().map((option) => (
+              <option value={option.value} key={`source-filter-${option.value}`}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
       </section>
-      <section className="panel sourceTrendPanel">
+      <div className="sourceWorkbench" aria-label="数据源工作区">
+      <section className="panel sourceTrendPanel primarySourceTrendPanel" aria-label="缓存时序趋势">
         <h2>缓存时序趋势</h2>
         <div className="multiLineChart" aria-label="数据源缓存时序趋势">
           {dataSourceTrends.map((trend) => (
@@ -3230,6 +4443,19 @@ function Sources({
                 {baselinePointKindLabel(trend.kind)} · {trend.points.length} 个缓存点 · {trend.startDate} -&gt; {trend.endDate}
               </strong>
               <DataSourceSparkline trend={trend} />
+            </article>
+          ))}
+        </div>
+      </section>
+      <section className="panel sourceCachePanel compactSourceCachePanel" aria-label="基准数据缓存">
+        <h2 title="本地 SQLite 表 baseline_data_points，用来缓存指数、汇率和国债收益率等基准输入。">基准数据缓存</h2>
+        <div className="recordList">
+          {filteredBaselineDataPoints.map((point) => (
+            <article className="recordItem" key={point.id}>
+              <strong title={point.kind}>{baselinePointKindLabel(point.kind)}</strong>
+              <span>
+                {point.date} · {point.value} · {point.source}{fallbackSuffix(point.fallback)}
+              </span>
             </article>
           ))}
         </div>
@@ -3863,6 +5089,264 @@ function kindLabelForProduct(kind: ProductKind | undefined): string {
   return kindLabel(kind);
 }
 
+function accountTypeLabel(type: string): string {
+  const labels: Record<string, string> = {
+    bank_wealth: '银行理财',
+    brokerage: '证券账户',
+    cash: '现金账户',
+    fund_platform: '基金平台'
+  };
+  return labels[type] ?? type;
+}
+
+function defaultFundFeeRuleForAccountType(type: string | undefined): FeeRule {
+  if (type === 'bank_wealth' || type === 'cash') {
+    return 'manual_net';
+  }
+  return 'fund_channel_0.12%';
+}
+
+function defaultStockFeeRuleForAccountType(type: string | undefined): FeeRule {
+  if (type === 'brokerage') {
+    return 'brokerage_0.03%';
+  }
+  if (type === 'bank_wealth' || type === 'cash') {
+    return 'manual_net';
+  }
+  return 'fund_channel_0.12%';
+}
+
+function feeRuleLabel(rule: FeeRule): string {
+  const labels: Record<FeeRule, string> = {
+    'fund_channel_0.12%': '场外基金渠道费率 0.12%',
+    'brokerage_0.03%': '股票账户默认费率 0.03%',
+    manual_net: '手动净额',
+    custom_rate: '自定义费率'
+  };
+  return labels[rule];
+}
+
+function feeRuleOptions(scope: 'account' | 'trade'): Array<{ value: FeeRule; label: string }> {
+  return [
+    { value: 'fund_channel_0.12%', label: scope === 'account' ? '场外基金渠道费率 0.12%' : '场外基金渠道费率 0.12%' },
+    { value: 'brokerage_0.03%', label: '股票账户默认费率 0.03%' },
+    { value: 'custom_rate', label: '自定义费率' },
+    { value: 'manual_net', label: '手动净额（金额已是净额）' }
+  ];
+}
+
+function productFeeRuleOptions(): Array<{ value: ProductFeeRuleInput; label: string }> {
+  return [
+    { value: 'inherit', label: '继承账户默认规则' },
+    ...feeRuleOptions('account')
+  ];
+}
+
+function productFeeRuleDisplay(product: Product, accounts: Account[]): string {
+  if (product.feeRule === undefined) {
+    return `继承账户 ${feeRuleLabel(defaultFeeRuleForProduct(product, accounts))}`;
+  }
+  return `${feeRuleLabel(product.feeRule)}${product.feeRate === undefined ? '' : ` ${rateToPercentInput(product.feeRate)}%`}`;
+}
+
+function productReadonlyFields(product: Product, accounts: Account[], labelPrefix: string): Array<{ label: string; value: string }> {
+  const account = accounts.find((candidate) => candidate.id === product.accountId);
+  return [
+    { label: `${labelPrefix}名称`, value: product.name },
+    { label: `${labelPrefix}代码`, value: product.code ?? '-' },
+    { label: `${labelPrefix}归属账户`, value: account?.name ?? product.accountId },
+    { label: `${labelPrefix}类型`, value: kindLabelForProduct(product.kind) },
+    { label: `${labelPrefix}币种`, value: product.currency },
+    { label: `${labelPrefix}市场/渠道`, value: product.market ?? '-' },
+    { label: `${labelPrefix}估值方式`, value: valuationSourceLabel(product.valuationSource) },
+    { label: `${labelPrefix}手续费规则`, value: productFeeRuleDisplay(product, accounts) }
+  ];
+}
+
+function accountFeeRuleDisplay(rule: FeeRule, customRate: number | undefined): string {
+  return `${feeRuleLabel(rule)}${rule === 'custom_rate' && customRate !== undefined ? ` ${rateToPercentInput(customRate)}%` : ''}`;
+}
+
+function accountReadonlyFields(account: Account, labelPrefix: string): Array<{ label: string; value: string }> {
+  const fundRule = account.defaultFundFeeRule ?? account.defaultFeeRule ?? defaultFundFeeRuleForAccountType(account.type);
+  const stockRule = account.defaultStockFeeRule ?? defaultStockFeeRuleForAccountType(account.type);
+  return [
+    { label: `${labelPrefix}名称`, value: account.name },
+    { label: `${labelPrefix}类型`, value: accountTypeLabel(account.type) },
+    { label: `${labelPrefix}币种`, value: account.baseCurrency },
+    { label: `${labelPrefix}基金默认手续费规则`, value: accountFeeRuleDisplay(fundRule, account.defaultFundFeeRate) },
+    { label: `${labelPrefix}股票/场内默认手续费规则`, value: accountFeeRuleDisplay(stockRule, account.defaultStockFeeRate) }
+  ];
+}
+
+export function resolveOpeningPositionValues({
+  usesQuantity,
+  quantity,
+  marketValue,
+  unitValue
+}: {
+  usesQuantity: boolean;
+  quantity: string;
+  marketValue: string;
+  unitValue: string;
+}): { quantity?: number; marketValue: number; error?: string } {
+  const marketValueProvided = marketValue.trim() !== '';
+  const parsedMarketValue = marketValueProvided ? Number(marketValue) : undefined;
+  if (!usesQuantity) {
+    if (parsedMarketValue === undefined || !Number.isFinite(parsedMarketValue) || parsedMarketValue <= 0) {
+      return { marketValue: 0, error: '请输入有效当前市值' };
+    }
+    return { marketValue: roundMoney(parsedMarketValue) };
+  }
+
+  const quantityProvided = quantity.trim() !== '';
+  const unitValueProvided = unitValue.trim() !== '';
+  const parsedQuantity = quantityProvided ? Number(quantity) : undefined;
+  const parsedUnitValue = unitValueProvided ? Number(unitValue) : undefined;
+  if (quantityProvided && (parsedQuantity === undefined || !Number.isFinite(parsedQuantity) || parsedQuantity <= 0)) {
+    return { marketValue: 0, error: '请输入有效期初份额/数量' };
+  }
+  if (marketValueProvided && (parsedMarketValue === undefined || !Number.isFinite(parsedMarketValue) || parsedMarketValue <= 0)) {
+    return { marketValue: 0, error: '请输入有效当前市值' };
+  }
+  if (unitValueProvided && (parsedUnitValue === undefined || !Number.isFinite(parsedUnitValue) || parsedUnitValue <= 0)) {
+    return { marketValue: 0, error: '请输入有效期初单位净值' };
+  }
+
+  const providedCount = [quantityProvided, marketValueProvided, unitValueProvided].filter(Boolean).length;
+  if (providedCount < 2) {
+    return { marketValue: 0, error: '请填写期初份额/数量、当前市值、期初单位净值中的任意两项' };
+  }
+
+  let resolvedQuantity = parsedQuantity;
+  if (resolvedQuantity === undefined) {
+    resolvedQuantity = (parsedMarketValue as number) / (parsedUnitValue as number);
+  }
+  let resolvedMarketValue = parsedMarketValue;
+  if (resolvedMarketValue === undefined) {
+    resolvedMarketValue = (parsedQuantity as number) * (parsedUnitValue as number);
+  }
+  return { quantity: roundQuantity(resolvedQuantity), marketValue: roundMoney(resolvedMarketValue) };
+}
+
+function resolveOpeningPositionUiValues({
+  usesQuantity,
+  quantity,
+  marketValue,
+  unitValue
+}: {
+  usesQuantity: boolean;
+  quantity: string;
+  marketValue: string;
+  unitValue: string;
+}): { quantity: string; marketValue: string; unitValue: string; derivedField?: 'quantity' | 'marketValue' | 'unitValue' } {
+  if (!usesQuantity) {
+    return { quantity, marketValue, unitValue };
+  }
+  const quantityProvided = quantity.trim() !== '';
+  const marketValueProvided = marketValue.trim() !== '';
+  const unitValueProvided = unitValue.trim() !== '';
+  const parsedQuantity = Number(quantity);
+  const parsedMarketValue = Number(marketValue);
+  const parsedUnitValue = Number(unitValue);
+  if (!marketValueProvided && quantityProvided && unitValueProvided && parsedQuantity > 0 && parsedUnitValue > 0) {
+    return { quantity, unitValue, marketValue: formatInputNumber(roundMoney(parsedQuantity * parsedUnitValue)), derivedField: 'marketValue' };
+  }
+  if (!quantityProvided && marketValueProvided && unitValueProvided && parsedMarketValue > 0 && parsedUnitValue > 0) {
+    return { quantity: formatInputNumber(roundQuantity(parsedMarketValue / parsedUnitValue)), unitValue, marketValue, derivedField: 'quantity' };
+  }
+  if (!unitValueProvided && quantityProvided && marketValueProvided && parsedQuantity > 0 && parsedMarketValue > 0) {
+    return { quantity, unitValue: formatInputNumber(roundQuantity(parsedMarketValue / parsedQuantity)), marketValue, derivedField: 'unitValue' };
+  }
+  return { quantity, marketValue, unitValue };
+}
+
+function productMarketOptions(): Array<{ value: ProductMarket; label: string }> {
+  return [
+    { value: 'CN_FUND', label: '场外基金 CN_FUND' },
+    { value: 'SSE', label: '上交所 SSE' },
+    { value: 'SZSE', label: '深交所 SZSE' },
+    { value: 'HKEX', label: '港交所 HKEX' },
+    { value: 'NASDAQ', label: 'NASDAQ' },
+    { value: 'NYSE', label: 'NYSE' },
+    { value: 'BANK_MANUAL', label: '银行理财手动' },
+    { value: 'MANUAL', label: '手动维护' }
+  ];
+}
+
+function productRequiresCode(kind: ProductKind): boolean {
+  return kind === 'stock' || kind === 'exchange_traded_fund' || kind === 'off_exchange_fund';
+}
+
+function defaultMarketForProductKind(kind: ProductKind): ProductMarket {
+  if (kind === 'off_exchange_fund') {
+    return 'CN_FUND';
+  }
+  if (kind === 'stock' || kind === 'exchange_traded_fund') {
+    return 'SSE';
+  }
+  if (kind === 'bank_wealth') {
+    return 'BANK_MANUAL';
+  }
+  return 'MANUAL';
+}
+
+function defaultValuationSourceForProductKind(kind: ProductKind): ValuationSource {
+  return kind === 'bank_wealth' || kind === 'cash' ? 'manual' : 'auto';
+}
+
+function providerSymbolForProduct(market: ProductMarket, code: string): string | undefined {
+  const normalizedCode = normalizedOptionalText(code);
+  return normalizedCode === undefined ? undefined : `${market}:${normalizedCode}`;
+}
+
+function normalizedOptionalText(value: string): string | undefined {
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function percentInputToRate(value: string): number | undefined {
+  return roundQuantity(Math.max(0, Number(value)) / 100);
+}
+
+function rateToPercentInput(value: number | undefined): string {
+  return value === undefined ? '' : String(roundQuantity(value * 100));
+}
+
+function valuationSourceLabel(source: ValuationSource | undefined): string {
+  return source === 'auto' ? '自动估值' : '手动估值';
+}
+
+function productStatusLabel(status: Product['status']): string {
+  return status === 'closed' ? '已清仓' : '持有中';
+}
+
+function productAvailabilityLabel(product: Product): string {
+  return product.archived === true ? '已存档' : productStatusLabel(product.status);
+}
+
+function buildProductValuationPoints(events: LedgerEventRow[]): ProductValuationPoint[] {
+  let quantity: number | undefined;
+  return [...events]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
+    .flatMap((event): ProductValuationPoint[] => {
+      if ((event.type === 'opening_position' || event.type === 'position_reconciliation') && event.quantity !== undefined) {
+        quantity = event.quantity;
+      } else if (event.type === 'buy' && event.quantity !== undefined) {
+        quantity = (quantity ?? 0) + event.quantity;
+      } else if ((event.type === 'sell' || event.type === 'redeem') && event.quantity !== undefined) {
+        quantity = Math.max(0, (quantity ?? 0) - event.quantity);
+      }
+
+      if (event.marketValue === undefined || !Number.isFinite(event.marketValue)) {
+        return [];
+      }
+
+      const unitValue = quantity !== undefined && quantity > 0 ? roundQuantity(event.marketValue / quantity) : undefined;
+      return [{ id: event.id, date: event.date, marketValue: event.marketValue, unitValue }];
+    });
+}
+
 function quickActionLabel(recordType: QuickRecordType): string {
   const labels: Record<QuickRecordType, string> = {
     deposit: '入金',
@@ -3916,20 +5400,12 @@ function formatInputMoney(value: string, currency: 'CNY' | 'USD'): string {
   return Number.isFinite(parsed) ? formatInvestmentAmount(parsed, currency) : '-';
 }
 
-function deriveOpeningMarketValue(quantity: string, unitNetValue: string, marketValue: string, usesQuantity: boolean): number | undefined {
-  if (!usesQuantity || marketValue.trim() !== '') {
-    return undefined;
-  }
-  const parsedQuantity = Number(quantity);
-  const parsedUnitNetValue = Number(unitNetValue);
-  if (!Number.isFinite(parsedQuantity) || parsedQuantity <= 0 || !Number.isFinite(parsedUnitNetValue) || parsedUnitNetValue <= 0) {
-    return undefined;
-  }
-  return roundMoney(parsedQuantity * parsedUnitNetValue);
-}
-
 function formatMaybeInvestmentAmount(value: number | undefined, currency: string | undefined): string {
   return value === undefined || !Number.isFinite(value) ? '-' : formatInvestmentAmount(value, currency);
+}
+
+function formatMaybeUnitValue(value: number | undefined): string {
+  return value === undefined || !Number.isFinite(value) ? '-' : roundQuantity(value).toFixed(4);
 }
 
 function formatPercent(value: number): string {
@@ -4268,6 +5744,112 @@ function EmptyTrendChart() {
   );
 }
 
+interface ProductValuationPoint {
+  id: string;
+  date: string;
+  marketValue: number;
+  unitValue?: number;
+}
+
+function ProductValuationTimeline({ product, events }: { product: Product; events: LedgerEventRow[] }) {
+  const points = buildProductValuationPoints(events);
+  const [activePointId, setActivePointId] = useState<string | undefined>(undefined);
+
+  if (points.length === 0) {
+    return (
+      <figure className="productValuationTimeline emptyTrendChart" aria-label="产品总市值与单位净值时序图" title="后台或手动登记估值后，这里会按日期展示该产品的总市值和可推算的单位净值。">
+        <svg viewBox="0 0 680 220" role="img" aria-label="产品估值空时序图">
+          <title>产品估值空时序图</title>
+          <line className="axis" x1="34" x2="646" y1="184" y2="184" />
+          <polygon className="area" points="34,184 34,140 187,126 340,112 493,94 646,72 646,184" />
+          <polyline className="line" fill="none" points="34,140 187,126 340,112 493,94 646,72" />
+          <circle className="point active" cx="646" cy="72" r="5" />
+        </svg>
+        <figcaption>
+          <span>{product.name}</span>
+          <strong className="emptyStateTitle">暂无估值时序</strong>
+          <span>{valuationSourceLabel(product.valuationSource)}</span>
+        </figcaption>
+      </figure>
+    );
+  }
+
+  const width = 680;
+  const height = 220;
+  const padding = 34;
+  const marketValues = points.map((point) => point.marketValue);
+  const unitValues = points.map((point) => point.unitValue).filter((value): value is number => value !== undefined);
+  const marketMin = Math.min(...marketValues);
+  const marketMax = Math.max(...marketValues);
+  const unitMin = unitValues.length > 0 ? Math.min(...unitValues) : 0;
+  const unitMax = unitValues.length > 0 ? Math.max(...unitValues) : 1;
+  const marketRange = Math.max(marketMax - marketMin, 1);
+  const unitRange = Math.max(unitMax - unitMin, 1);
+  const chartPoints = points.map((point, index) => {
+    const x = padding + (points.length === 1 ? (width - padding * 2) / 2 : (index / (points.length - 1)) * (width - padding * 2));
+    const marketY = height - padding - ((point.marketValue - marketMin) / marketRange) * (height - padding * 2);
+    const unitY = point.unitValue === undefined ? undefined : height - padding - ((point.unitValue - unitMin) / unitRange) * (height - padding * 2);
+    return { ...point, x, marketY, unitY };
+  });
+  const marketLine = chartPoints.map((point) => `${point.x},${point.marketY}`).join(' ');
+  const unitLine = chartPoints.filter((point) => point.unitY !== undefined).map((point) => `${point.x},${point.unitY}`).join(' ');
+  const marketArea = `${padding},${height - padding} ${marketLine} ${width - padding},${height - padding}`;
+  const activePoint = chartPoints.find((point) => point.id === activePointId) ?? chartPoints[chartPoints.length - 1]!;
+
+  return (
+    <figure className="productValuationTimeline dualLineChart" aria-label="产品总市值与单位净值时序图" title="总市值来自估值、期初或校准快照；单位净值按当日总市值除以已登记份额/数量推算。">
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${product.name} 总市值与单位净值时序图`}>
+        <title>{product.name} 总市值与单位净值时序图</title>
+        <line className="axis" x1={padding} x2={width - padding} y1={height - padding} y2={height - padding} />
+        <polygon className="marketArea" points={marketArea} />
+        <polyline className="marketLine" fill="none" points={marketLine} />
+        {unitLine !== '' && <polyline className="unitLine" fill="none" points={unitLine} />}
+        {chartPoints.map((point) => (
+          <circle
+            aria-label={`${point.date} 总市值点`}
+            className={point.id === activePoint.id ? 'marketPoint active' : 'marketPoint'}
+            cx={point.x}
+            cy={point.marketY}
+            key={`market-${point.id}`}
+            onFocus={() => setActivePointId(point.id)}
+            onMouseEnter={() => setActivePointId(point.id)}
+            r="5"
+            tabIndex={0}
+          >
+            <title>{`${point.date} · 总市值 ${formatInvestmentAmount(point.marketValue, product.currency)} · 单位净值 ${formatMaybeUnitValue(point.unitValue)}`}</title>
+          </circle>
+        ))}
+        {chartPoints.flatMap((point) =>
+          point.unitY === undefined
+            ? []
+            : [
+                <circle
+                  aria-label={`${point.date} 单位净值点`}
+                  className={point.id === activePoint.id ? 'unitPoint active' : 'unitPoint'}
+                  cx={point.x}
+                  cy={point.unitY}
+                  key={`unit-${point.id}`}
+                  onFocus={() => setActivePointId(point.id)}
+                  onMouseEnter={() => setActivePointId(point.id)}
+                  r="4"
+                  tabIndex={0}
+                >
+                  <title>{`${point.date} · 单位净值 ${formatMaybeUnitValue(point.unitValue)}`}</title>
+                </circle>
+              ]
+        )}
+      </svg>
+      <figcaption>
+        <span>总市值</span>
+        <strong>
+          当前点 {activePoint.date} · 总市值 {formatInvestmentAmount(activePoint.marketValue, product.currency)} · 单位净值 {formatMaybeUnitValue(activePoint.unitValue)}
+        </strong>
+        <span>单位净值</span>
+      </figcaption>
+    </figure>
+  );
+}
+
 function PeriodReturnTimeline({ points }: { points: TimeSeriesPoint[] }) {
   const [activePointIndex, setActivePointIndex] = useState(points.length - 1);
   const width = 680;
@@ -4458,12 +6040,26 @@ function DataSourceSparkline({ trend }: { trend: ReturnType<typeof createDataSou
 
 function baselinePointKindLabel(kind: string): string {
   const labels: Record<string, string> = {
+    SSE50_CLOSE: '上证50收盘点位',
     CSI300_CLOSE: '沪深300收盘点位',
     SP500_CLOSE: '标普500收盘点位',
+    NASDAQ100_CLOSE: '纳斯达克100收盘点位',
     USD_CNY: 'USD/CNY 汇率',
     CN_SAVINGS_BOND_5Y: '五年期储蓄国债年利率'
   };
   return labels[kind] ?? kind;
+}
+
+function dataSourceFilterOptions(): Array<{ value: string; label: string }> {
+  return [
+    { value: 'all', label: '全部数据源' },
+    { value: 'SSE50_CLOSE', label: '上证50' },
+    { value: 'CSI300_CLOSE', label: '沪深300' },
+    { value: 'SP500_CLOSE', label: '标普500' },
+    { value: 'NASDAQ100_CLOSE', label: '纳斯达克100' },
+    { value: 'USD_CNY', label: 'USD/CNY' },
+    { value: 'CN_SAVINGS_BOND_5Y', label: '储蓄国债' }
+  ];
 }
 
 function providerKindLabel(kind: ProviderConfig['kind']): string {
@@ -4716,28 +6312,55 @@ function formatInputNumber(value: number | undefined): string {
   return value === undefined ? '' : String(value);
 }
 
-function calculateNetAmount(amount: number, recordType: string, feeRule: FeeRule): number {
+function calculateNetAmount(amount: number, recordType: string, feeRule: FeeRule, customFeeRate?: number): number {
   if (recordType !== 'buy' || feeRule === 'manual_net') {
     return amount;
   }
 
-  const feeRate = feeRule === 'brokerage_0.03%' ? 0.0003 : 0.0012;
+  const feeRate = feeRateForRule(feeRule, customFeeRate);
   return amount * (1 - feeRate);
+}
+
+function feeRateForRule(feeRule: FeeRule, customFeeRate = 0): number {
+  if (feeRule === 'custom_rate') {
+    return customFeeRate;
+  }
+  return feeRule === 'brokerage_0.03%' ? 0.0003 : 0.0012;
 }
 
 function isExchangeTradedProduct(product: Product | undefined): boolean {
   return product?.kind === 'stock' || product?.kind === 'exchange_traded_fund';
 }
 
-function defaultFeeRuleForProduct(product: Pick<Product, 'accountId' | 'kind'> | undefined, accounts: Account[]): FeeRule {
+function defaultFeeRuleForProduct(product: Pick<Product, 'accountId' | 'kind' | 'feeRule'> | undefined, accounts: Account[]): FeeRule {
+  if (product?.feeRule !== undefined) {
+    return product.feeRule;
+  }
   const account = accounts.find((candidate) => candidate.id === product?.accountId);
+  if (product?.kind === 'stock' || product?.kind === 'exchange_traded_fund') {
+    return account?.defaultStockFeeRule ?? account?.defaultFeeRule ?? defaultStockFeeRuleForAccountType(account?.type);
+  }
+  if (product?.kind === 'off_exchange_fund') {
+    return account?.defaultFundFeeRule ?? account?.defaultFeeRule ?? defaultFundFeeRuleForAccountType(account?.type);
+  }
   if (product?.kind === 'bank_wealth' || account?.type === 'bank_wealth') {
     return 'manual_net';
   }
-  if (product?.kind === 'stock' || product?.kind === 'exchange_traded_fund' || account?.type === 'brokerage') {
-    return 'brokerage_0.03%';
+  return account?.defaultFundFeeRule ?? account?.defaultFeeRule ?? defaultFundFeeRuleForAccountType(account?.type);
+}
+
+function defaultFeeRateForProduct(product: Pick<Product, 'accountId' | 'kind' | 'feeRule' | 'feeRate'> | undefined, accounts: Account[]): number | undefined {
+  if (product?.feeRule === 'custom_rate') {
+    return product.feeRate;
   }
-  return 'fund_channel_0.12%';
+  const account = accounts.find((candidate) => candidate.id === product?.accountId);
+  if (product?.kind === 'stock' || product?.kind === 'exchange_traded_fund') {
+    return account?.defaultStockFeeRule === 'custom_rate' ? account.defaultStockFeeRate : undefined;
+  }
+  if (product?.kind === 'off_exchange_fund') {
+    return account?.defaultFundFeeRule === 'custom_rate' ? account.defaultFundFeeRate : undefined;
+  }
+  return undefined;
 }
 
 function estimateQuantity(netAmount: number, price: number): number {
@@ -4863,6 +6486,29 @@ async function apiFailureStatus(response: Response, fallback: string): Promise<s
   return detail === '' ? fallback : `${fallback}：${detail}`;
 }
 
+async function fetchProductMetadataByCode(code: string): Promise<{ metadata?: ProductMetadata; status: string }> {
+  const normalizedCode = code.trim();
+  if (normalizedCode === '') {
+    return { status: '请先填写产品代码' };
+  }
+
+  const response = await fetch(`/api/product-metadata?code=${encodeURIComponent(normalizedCode)}`);
+  if (response.ok) {
+    const body = (await response.json()) as { metadata?: ProductMetadata };
+    if (body.metadata === undefined) {
+      return { status: '产品代码查询返回无效' };
+    }
+    return {
+      metadata: body.metadata,
+      status: `已根据代码 ${body.metadata.code} 填入 ${body.metadata.name}`
+    };
+  }
+  if (response.status === 404) {
+    return { status: '未找到该产品代码，请手动填写名称和类型' };
+  }
+  return { status: await apiFailureStatus(response, '产品代码查询失败') };
+}
+
 async function jsonOr<T>(response: Response, fallback: T): Promise<T> {
   return response.ok ? await response.json() as T : fallback;
 }
@@ -4900,6 +6546,9 @@ function apiFailureDetail(bodyText: string): string {
   }
   if (bodyText.includes('"invalid_product"') && bodyText.includes('"currency"')) {
     return '产品币种必须和账户币种一致';
+  }
+  if (bodyText.includes('"product_has_ledger_records"')) {
+    return '已有流水记录的产品不能删除，请改为存档';
   }
   if (bodyText.includes('"opening_import_failed"')) {
     return '导入过程中失败，账本未写入任何行，请保留备份并重试';

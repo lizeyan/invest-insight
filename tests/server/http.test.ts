@@ -33,8 +33,12 @@ describe('HTTP server helpers', () => {
       'CN_SAVINGS_BOND_5Y:2026-06-10',
       'CSI300_CLOSE:2026-01-01',
       'CSI300_CLOSE:2026-06-18',
+      'NASDAQ100_CLOSE:2026-01-01',
+      'NASDAQ100_CLOSE:2026-06-18',
       'SP500_CLOSE:2026-01-01',
       'SP500_CLOSE:2026-06-18',
+      'SSE50_CLOSE:2026-01-01',
+      'SSE50_CLOSE:2026-06-18',
       'USD_CNY:2026-01-01',
       'USD_CNY:2026-06-18'
     ]);
@@ -210,12 +214,14 @@ describe('HTTP server helpers', () => {
       { type: 'baseline_data_refresh', status: 'success', generatedRecords: 1 },
       { type: 'data_quality_scan', status: 'success' },
       { type: 'fx_refresh', status: 'failed', error: 'fx unavailable' },
-      { type: 'market_refresh', status: 'success', generatedRecords: 2 },
+      { type: 'market_refresh', status: 'success', generatedRecords: 4 },
       { type: 'recurring_investment_generation', status: 'success' }
     ]);
     expect(database.baselineDataPoints.exists('USD_CNY:2026-06-19')).toBe(false);
+    expect(database.baselineDataPoints.exists('SSE50_CLOSE:2026-06-19')).toBe(true);
     expect(database.baselineDataPoints.exists('CSI300_CLOSE:2026-06-19')).toBe(true);
     expect(database.baselineDataPoints.exists('SP500_CLOSE:2026-06-19')).toBe(true);
+    expect(database.baselineDataPoints.exists('NASDAQ100_CLOSE:2026-06-19')).toBe(true);
     expect(database.baselineDataPoints.exists('CN_SAVINGS_BOND_5Y:2026-06-19')).toBe(true);
     database.close();
   });
@@ -269,6 +275,8 @@ describe('HTTP server helpers', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ rates: { CNY: 7.18 }, date: '2026-06-19' })))
       .mockResolvedValueOnce(new Response('Date,Open,High,Low,Close,Volume\n2026-06-19,3900,4000,3800,3977.55,0\n'))
       .mockResolvedValueOnce(new Response('Date,Open,High,Low,Close,Volume\n2026-06-19,6100,6200,6000,6184.2,0\n'))
+      .mockResolvedValueOnce(new Response('Date,Open,High,Low,Close,Volume\n2026-06-19,2600,2700,2500,2650,0\n'))
+      .mockResolvedValueOnce(new Response('Date,Open,High,Low,Close,Volume\n2026-06-19,17900,18100,17800,18000,0\n'))
       .mockResolvedValueOnce(new Response('第四期储蓄国债（电子式）期限五年，票面年利率为1.70%。'));
     vi.stubGlobal('fetch', fetch);
 

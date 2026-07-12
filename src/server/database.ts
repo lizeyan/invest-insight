@@ -1,15 +1,22 @@
 import { DatabaseSync } from 'node:sqlite';
-import type { Currency, DataQuality, LedgerEvent, LedgerEventType, Revision } from '../shared/ledger';
+import type { Currency, DataQuality, FeeRule, LedgerEvent, LedgerEventType, Revision } from '../shared/ledger';
 
 export type AccountType = 'bank_wealth' | 'fund_platform' | 'brokerage' | 'cash';
 export type ProductKind = 'bank_wealth' | 'off_exchange_fund' | 'exchange_traded_fund' | 'stock' | 'cash';
 export type ProductStatus = 'open' | 'closed';
+export type ProductMarket = 'CN_FUND' | 'SSE' | 'SZSE' | 'HKEX' | 'NASDAQ' | 'NYSE' | 'BANK_MANUAL' | 'MANUAL';
+export type ValuationSource = 'auto' | 'manual';
 
 export interface AccountRecord {
   id: string;
   name: string;
   type: AccountType;
   baseCurrency: Currency;
+  defaultFeeRule?: FeeRule;
+  defaultFundFeeRule?: FeeRule;
+  defaultFundFeeRate?: number;
+  defaultStockFeeRule?: FeeRule;
+  defaultStockFeeRate?: number;
 }
 
 export interface ProductRecord {
@@ -19,6 +26,13 @@ export interface ProductRecord {
   kind: ProductKind;
   currency: Currency;
   status: ProductStatus;
+  archived?: boolean;
+  code?: string;
+  market?: ProductMarket;
+  valuationSource?: ValuationSource;
+  providerSymbol?: string;
+  feeRule?: FeeRule;
+  feeRate?: number;
 }
 
 export interface DataQualityIssueRecord {
@@ -45,7 +59,7 @@ export interface BackupSnapshotRecord {
 
 export interface BaselineDataPointRecord {
   id: string;
-  kind: 'CSI300_CLOSE' | 'SP500_CLOSE' | 'USD_CNY' | 'CN_SAVINGS_BOND_5Y';
+  kind: 'SSE50_CLOSE' | 'CSI300_CLOSE' | 'SP500_CLOSE' | 'NASDAQ100_CLOSE' | 'USD_CNY' | 'CN_SAVINGS_BOND_5Y';
   source: string;
   date: string;
   value: number;
@@ -102,6 +116,8 @@ export interface AppDatabase {
   };
   products: {
     save(record: ProductRecord): void;
+    delete(id: string): boolean;
+    setArchived(id: string, archived: boolean): ProductRecord | undefined;
     listForRecordDetails(): ProductRecord[];
   };
   ledgerEvents: {
@@ -154,6 +170,11 @@ interface AccountRow {
   name: string;
   type: AccountType;
   base_currency: Currency;
+  default_fee_rule: FeeRule;
+  default_fund_fee_rule: FeeRule;
+  default_fund_fee_rate: number | null;
+  default_stock_fee_rule: FeeRule;
+  default_stock_fee_rate: number | null;
 }
 
 interface ProductRow {
@@ -163,6 +184,13 @@ interface ProductRow {
   kind: ProductKind;
   currency: Currency;
   status: ProductStatus;
+  archived: 0 | 1;
+  code: string | null;
+  market: ProductMarket | null;
+  valuation_source: ValuationSource;
+  provider_symbol: string | null;
+  fee_rule: FeeRule | null;
+  fee_rate: number | null;
 }
 
 interface LedgerEventRow {
@@ -178,6 +206,10 @@ interface LedgerEventRow {
   cost_basis: number | null;
   data_quality: DataQuality | null;
   reason: string | null;
+  fee_rule: FeeRule | null;
+  fee_rate: number | null;
+  fee_amount: number | null;
+  gross_amount: number | null;
 }
 
 interface DataQualityIssueRow {
@@ -300,7 +332,12 @@ function migrate(database: DatabaseSync): void {
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       type TEXT NOT NULL,
-      base_currency TEXT NOT NULL
+      base_currency TEXT NOT NULL,
+      default_fee_rule TEXT NOT NULL DEFAULT 'fund_channel_0.12%',
+      default_fund_fee_rule TEXT NOT NULL DEFAULT 'fund_channel_0.12%',
+      default_fund_fee_rate REAL,
+      default_stock_fee_rule TEXT NOT NULL DEFAULT 'brokerage_0.03%',
+      default_stock_fee_rate REAL
     );
 
     CREATE TABLE IF NOT EXISTS products (
@@ -309,7 +346,14 @@ function migrate(database: DatabaseSync): void {
       name TEXT NOT NULL,
       kind TEXT NOT NULL,
       currency TEXT NOT NULL,
-      status TEXT NOT NULL
+      status TEXT NOT NULL,
+      archived INTEGER NOT NULL DEFAULT 0,
+      code TEXT,
+      market TEXT,
+      valuation_source TEXT NOT NULL DEFAULT 'manual',
+      provider_symbol TEXT,
+      fee_rule TEXT,
+      fee_rate REAL
     );
 
     CREATE TABLE IF NOT EXISTS ledger_events (
@@ -324,7 +368,11 @@ function migrate(database: DatabaseSync): void {
       market_value REAL,
       cost_basis REAL,
       data_quality TEXT,
-      reason TEXT
+      reason TEXT,
+      fee_rule TEXT,
+      fee_rate REAL,
+      fee_amount REAL,
+      gross_amount REAL
     );
 
     CREATE TABLE IF NOT EXISTS data_quality_issues (
@@ -407,6 +455,78 @@ function migrate(database: DatabaseSync): void {
       notes TEXT NOT NULL
     );
   `);
+  migrateAdditionalMetadataColumns(database);
+  migrateNullableLedgerProductId(database);
+}
+
+function migrateAdditionalMetadataColumns(database: DatabaseSync): void {
+  addColumnIfMissing(database, 'accounts', 'default_fee_rule', "TEXT NOT NULL DEFAULT 'fund_channel_0.12%'");
+  addColumnIfMissing(database, 'accounts', 'default_fund_fee_rule', "TEXT NOT NULL DEFAULT 'fund_channel_0.12%'");
+  addColumnIfMissing(database, 'accounts', 'default_fund_fee_rate', 'REAL');
+  addColumnIfMissing(database, 'accounts', 'default_stock_fee_rule', "TEXT NOT NULL DEFAULT 'brokerage_0.03%'");
+  addColumnIfMissing(database, 'accounts', 'default_stock_fee_rate', 'REAL');
+  addColumnIfMissing(database, 'products', 'code', 'TEXT');
+  addColumnIfMissing(database, 'products', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(database, 'products', 'market', 'TEXT');
+  addColumnIfMissing(database, 'products', 'valuation_source', "TEXT NOT NULL DEFAULT 'manual'");
+  addColumnIfMissing(database, 'products', 'provider_symbol', 'TEXT');
+  addColumnIfMissing(database, 'products', 'fee_rule', 'TEXT');
+  addColumnIfMissing(database, 'products', 'fee_rate', 'REAL');
+  addColumnIfMissing(database, 'ledger_events', 'fee_rule', 'TEXT');
+  addColumnIfMissing(database, 'ledger_events', 'fee_rate', 'REAL');
+  addColumnIfMissing(database, 'ledger_events', 'fee_amount', 'REAL');
+  addColumnIfMissing(database, 'ledger_events', 'gross_amount', 'REAL');
+}
+
+function addColumnIfMissing(database: DatabaseSync, table: string, column: string, definition: string): void {
+  const existingColumns = database
+    .prepare(`PRAGMA table_info(${table})`)
+    .all()
+    .map((row) => asRow<{ name: string }>(row).name);
+  if (!existingColumns.includes(column)) {
+    database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+function migrateNullableLedgerProductId(database: DatabaseSync): void {
+  const productIdColumn = database
+    .prepare('PRAGMA table_info(ledger_events)')
+    .all()
+    .map((row) => asRow<{ name: string; notnull: number }>(row))
+    .find((column) => column.name === 'product_id');
+  if (productIdColumn?.notnull !== 1) {
+    return;
+  }
+  database.exec(`
+    ALTER TABLE ledger_events RENAME TO ledger_events_legacy_product_required;
+    CREATE TABLE ledger_events (
+      id TEXT PRIMARY KEY,
+      date TEXT NOT NULL,
+      type TEXT NOT NULL,
+      account_id TEXT NOT NULL,
+      product_id TEXT,
+      currency TEXT NOT NULL,
+      amount REAL,
+      quantity REAL,
+      market_value REAL,
+      cost_basis REAL,
+      data_quality TEXT,
+      reason TEXT,
+      fee_rule TEXT,
+      fee_rate REAL,
+      fee_amount REAL,
+      gross_amount REAL
+    );
+    INSERT INTO ledger_events (
+      id, date, type, account_id, product_id, currency, amount, quantity,
+      market_value, cost_basis, data_quality, reason, fee_rule, fee_rate, fee_amount, gross_amount
+    )
+    SELECT
+      id, date, type, account_id, product_id, currency, amount, quantity,
+      market_value, cost_basis, data_quality, reason, fee_rule, fee_rate, fee_amount, gross_amount
+    FROM ledger_events_legacy_product_required;
+    DROP TABLE ledger_events_legacy_product_required;
+  `);
 }
 
 function createAccountRepository(database: DatabaseSync): AppDatabase['accounts'] {
@@ -414,18 +534,43 @@ function createAccountRepository(database: DatabaseSync): AppDatabase['accounts'
     save(record) {
       database
         .prepare(
-          `INSERT INTO accounts (id, name, type, base_currency)
-           VALUES (?, ?, ?, ?)
+          `INSERT INTO accounts (
+             id, name, type, base_currency, default_fee_rule,
+             default_fund_fee_rule, default_fund_fee_rate,
+             default_stock_fee_rule, default_stock_fee_rate
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              type = excluded.type,
-             base_currency = excluded.base_currency`
+             base_currency = excluded.base_currency,
+             default_fee_rule = excluded.default_fee_rule,
+             default_fund_fee_rule = excluded.default_fund_fee_rule,
+             default_fund_fee_rate = excluded.default_fund_fee_rate,
+             default_stock_fee_rule = excluded.default_stock_fee_rule,
+             default_stock_fee_rate = excluded.default_stock_fee_rate`
         )
-        .run(record.id, record.name, record.type, record.baseCurrency);
+        .run(
+          record.id,
+          record.name,
+          record.type,
+          record.baseCurrency,
+          record.defaultFeeRule ?? record.defaultFundFeeRule ?? defaultFundFeeRuleForAccountType(record.type),
+          record.defaultFundFeeRule ?? record.defaultFeeRule ?? defaultFundFeeRuleForAccountType(record.type),
+          record.defaultFundFeeRate ?? null,
+          record.defaultStockFeeRule ?? defaultStockFeeRuleForAccountType(record.type),
+          record.defaultStockFeeRate ?? null
+        );
     },
     list() {
       return database
-        .prepare('SELECT id, name, type, base_currency FROM accounts ORDER BY name')
+        .prepare(
+          `SELECT id, name, type, base_currency, default_fee_rule,
+                  default_fund_fee_rule, default_fund_fee_rate,
+                  default_stock_fee_rule, default_stock_fee_rate
+           FROM accounts
+           ORDER BY name`
+        )
         .all()
         .map((row) => mapAccount(asRow<AccountRow>(row)));
     }
@@ -437,23 +582,59 @@ function createProductRepository(database: DatabaseSync): AppDatabase['products'
     save(record) {
       database
         .prepare(
-          `INSERT INTO products (id, account_id, name, kind, currency, status)
-           VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO products (id, account_id, name, kind, currency, status, archived, code, market, valuation_source, provider_symbol, fee_rule, fee_rate)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              account_id = excluded.account_id,
              name = excluded.name,
              kind = excluded.kind,
              currency = excluded.currency,
-             status = excluded.status`
+             status = excluded.status,
+             archived = excluded.archived,
+             code = excluded.code,
+             market = excluded.market,
+             valuation_source = excluded.valuation_source,
+             provider_symbol = excluded.provider_symbol,
+             fee_rule = excluded.fee_rule,
+             fee_rate = excluded.fee_rate`
         )
-        .run(record.id, record.accountId, record.name, record.kind, record.currency, record.status);
+        .run(
+          record.id,
+          record.accountId,
+          record.name,
+          record.kind,
+          record.currency,
+          record.status,
+          record.archived === true ? 1 : 0,
+          emptyToNull(record.code),
+          record.market ?? null,
+          record.valuationSource ?? defaultValuationSourceForKind(record.kind),
+          emptyToNull(record.providerSymbol),
+          record.feeRule ?? null,
+          record.feeRate ?? null
+        );
+    },
+    delete(id) {
+      const result = database.prepare('DELETE FROM products WHERE id = ?').run(id) as { changes: number };
+      return result.changes > 0;
+    },
+    setArchived(id, archived) {
+      database.prepare('UPDATE products SET archived = ? WHERE id = ?').run(archived ? 1 : 0, id);
+      const row = database
+        .prepare(
+          `SELECT id, account_id, name, kind, currency, status, archived, code, market, valuation_source, provider_symbol, fee_rule, fee_rate
+           FROM products
+           WHERE id = ?`
+        )
+        .get(id);
+      return row === undefined ? undefined : mapProduct(asRow<ProductRow>(row));
     },
     listForRecordDetails() {
       return database
         .prepare(
-          `SELECT id, account_id, name, kind, currency, status
+          `SELECT id, account_id, name, kind, currency, status, archived, code, market, valuation_source, provider_symbol, fee_rule, fee_rate
            FROM products
-           ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, name`
+           ORDER BY archived, CASE status WHEN 'open' THEN 0 ELSE 1 END, name`
         )
         .all()
         .map((row) => mapProduct(asRow<ProductRow>(row)));
@@ -468,9 +649,9 @@ function createLedgerEventRepository(database: DatabaseSync): AppDatabase['ledge
         .prepare(
           `INSERT INTO ledger_events (
              id, date, type, account_id, product_id, currency, amount, quantity,
-             market_value, cost_basis, data_quality, reason
+             market_value, cost_basis, data_quality, reason, fee_rule, fee_rate, fee_amount, gross_amount
            )
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              date = excluded.date,
              type = excluded.type,
@@ -482,7 +663,11 @@ function createLedgerEventRepository(database: DatabaseSync): AppDatabase['ledge
              market_value = excluded.market_value,
              cost_basis = excluded.cost_basis,
              data_quality = excluded.data_quality,
-             reason = excluded.reason`
+             reason = excluded.reason,
+             fee_rule = excluded.fee_rule,
+             fee_rate = excluded.fee_rate,
+             fee_amount = excluded.fee_amount,
+             gross_amount = excluded.gross_amount`
         )
         .run(
           record.id,
@@ -496,14 +681,18 @@ function createLedgerEventRepository(database: DatabaseSync): AppDatabase['ledge
           record.marketValue ?? null,
           record.costBasis ?? null,
           record.dataQuality ?? null,
-          record.reason ?? null
+          record.reason ?? null,
+          record.feeRule ?? null,
+          record.feeRate ?? null,
+          record.feeAmount ?? null,
+          record.grossAmount ?? null
         );
     },
     listAll() {
       return database
         .prepare(
           `SELECT id, date, type, account_id, product_id, currency, amount, quantity,
-                  market_value, cost_basis, data_quality, reason
+                  market_value, cost_basis, data_quality, reason, fee_rule, fee_rate, fee_amount, gross_amount
            FROM ledger_events
            ORDER BY date, id`
         )
@@ -514,7 +703,7 @@ function createLedgerEventRepository(database: DatabaseSync): AppDatabase['ledge
       return database
         .prepare(
           `SELECT id, date, type, account_id, product_id, currency, amount, quantity,
-                  market_value, cost_basis, data_quality, reason
+                  market_value, cost_basis, data_quality, reason, fee_rule, fee_rate, fee_amount, gross_amount
            FROM ledger_events
            WHERE product_id = ?
            ORDER BY date, id`
@@ -843,7 +1032,17 @@ function createProviderConfigRepository(database: DatabaseSync): AppDatabase['pr
 }
 
 function mapAccount(row: AccountRow): AccountRecord {
-  return { id: row.id, name: row.name, type: row.type, baseCurrency: row.base_currency };
+  return {
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    baseCurrency: row.base_currency,
+    defaultFeeRule: row.default_fee_rule,
+    defaultFundFeeRule: row.default_fund_fee_rule,
+    defaultFundFeeRate: row.default_fund_fee_rate ?? undefined,
+    defaultStockFeeRule: row.default_stock_fee_rule,
+    defaultStockFeeRate: row.default_stock_fee_rate ?? undefined
+  };
 }
 
 function asRow<T>(row: unknown): T {
@@ -857,7 +1056,14 @@ function mapProduct(row: ProductRow): ProductRecord {
     name: row.name,
     kind: row.kind,
     currency: row.currency,
-    status: row.status
+    status: row.status,
+    archived: row.archived === 1,
+    code: row.code ?? undefined,
+    market: row.market ?? undefined,
+    valuationSource: row.valuation_source,
+    providerSymbol: row.provider_symbol ?? undefined,
+    feeRule: row.fee_rule ?? undefined,
+    feeRate: row.fee_rate ?? undefined
   };
 }
 
@@ -874,8 +1080,38 @@ function mapLedgerEvent(row: LedgerEventRow): LedgerEvent {
     marketValue: row.market_value ?? undefined,
     costBasis: row.cost_basis ?? undefined,
     dataQuality: row.data_quality ?? undefined,
-    reason: row.reason ?? undefined
+    reason: row.reason ?? undefined,
+    feeRule: row.fee_rule ?? undefined,
+    feeRate: row.fee_rate ?? undefined,
+    feeAmount: row.fee_amount ?? undefined,
+    grossAmount: row.gross_amount ?? undefined
   };
+}
+
+function defaultFundFeeRuleForAccountType(type: AccountType): FeeRule {
+  if (type === 'bank_wealth' || type === 'cash') {
+    return 'manual_net';
+  }
+  return 'fund_channel_0.12%';
+}
+
+function defaultStockFeeRuleForAccountType(type: AccountType): FeeRule {
+  if (type === 'brokerage') {
+    return 'brokerage_0.03%';
+  }
+  if (type === 'bank_wealth' || type === 'cash') {
+    return 'manual_net';
+  }
+  return 'fund_channel_0.12%';
+}
+
+function defaultValuationSourceForKind(kind: ProductKind): ValuationSource {
+  return kind === 'cash' || kind === 'bank_wealth' ? 'manual' : 'auto';
+}
+
+function emptyToNull(value: string | undefined): string | null {
+  const trimmed = value?.trim() ?? '';
+  return trimmed === '' ? null : trimmed;
 }
 
 function mapDataQualityIssue(row: DataQualityIssueRow): DataQualityIssueRecord {

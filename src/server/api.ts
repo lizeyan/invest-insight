@@ -1,7 +1,7 @@
 import { applyRevisions, calculatePortfolioSummary, calculateProductState } from '../shared/ledger';
-import type { DataQuality, LedgerEvent, Revision } from '../shared/ledger';
+import type { DataQuality, FeeRule, LedgerEvent, Revision } from '../shared/ledger';
 import { createAnalyticsSnapshot, type AnalyticsPeriod, type RankingSortBy, type ReturnScope, type SortDirection } from './analytics';
-import type { AccountRecord, AccountType, AppDatabase, BaselineDataPointRecord, ProductKind, ProductRecord, ProductStatus } from './database';
+import type { AccountRecord, AccountType, AppDatabase, BaselineDataPointRecord, ProductKind, ProductMarket, ProductRecord, ProductStatus, ValuationSource } from './database';
 import { createBackupSnapshot, restoreBackupSnapshot } from './backups';
 import { createAnalysisSnapshot, createPdfReport } from './export';
 import { generateDueRecurringInvestments, listCurrentDataQualityIssues, listExportDataQualityIssues, refreshDataPoints, RefreshDataPointJobError, type BaselineProvider, type TradingCalendar } from './jobs';
@@ -109,15 +109,33 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
 
     if (request.method === 'POST' && url.pathname === '/api/accounts') {
       const account = (await request.json()) as AccountRecord;
-      const invalidAccount = validateAccount(account);
-      if (invalidAccount) {
-        return json(invalidAccount, 400);
+      const invalidAccountUpdate = validateAccount(account);
+      if (invalidAccountUpdate) {
+        return json(invalidAccountUpdate, 400);
       }
       if (accountIdExists(database, account.id)) {
         return json(invalidAccountId(), 400);
       }
       database.accounts.save(account);
-      return json({ ok: true }, 201);
+      return json({ ok: true, account }, 201);
+    }
+
+    const accountMatch = url.pathname.match(/^\/api\/accounts\/([^/]+)$/);
+    if (request.method === 'PATCH' && accountMatch) {
+      const accountId = pathParam(accountMatch[1]!);
+      const account = (await request.json()) as AccountRecord;
+      if (account.id !== accountId) {
+        return json(invalidAccount('id'), 400);
+      }
+      if (!accountIdExists(database, accountId)) {
+        return json(invalidAccount('id'), 400);
+      }
+      const invalidAccountUpdate = validateAccount(account);
+      if (invalidAccountUpdate) {
+        return json(invalidAccountUpdate, 400);
+      }
+      database.accounts.save(account);
+      return json({ ok: true, account });
     }
 
     if (request.method === 'POST' && url.pathname === '/api/products') {
@@ -131,6 +149,33 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
       }
       database.products.save(product);
       return json({ ok: true }, 201);
+    }
+
+    const productMatch = url.pathname.match(/^\/api\/products\/([^/]+)$/);
+    if (request.method === 'DELETE' && productMatch) {
+      const productId = pathParam(productMatch[1]!);
+      if (!productIdExists(database, productId)) {
+        return json({ error: 'not_found' }, 404);
+      }
+      if (database.ledgerEvents.listByProduct(productId).length > 0) {
+        return json({ error: 'product_has_ledger_records' }, 409);
+      }
+      database.products.delete(productId);
+      return json({ ok: true, productId });
+    }
+
+    const productArchiveMatch = url.pathname.match(/^\/api\/products\/([^/]+)\/archive$/);
+    if (request.method === 'PATCH' && productArchiveMatch) {
+      const productId = pathParam(productArchiveMatch[1]!);
+      const body = (await request.json()) as { archived?: boolean };
+      if (typeof body.archived !== 'boolean') {
+        return json(invalidProduct('archived'), 400);
+      }
+      if (!productIdExists(database, productId)) {
+        return json({ error: 'not_found' }, 404);
+      }
+      const product = database.products.setArchived(productId, body.archived);
+      return json({ ok: true, product });
     }
 
     const valuationReadinessMatch = url.pathname.match(/^\/api\/products\/([^/]+)\/valuation-readiness$/);
@@ -151,6 +196,9 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
       const invalidReferences = validateLedgerEventReferences(event, database);
       if (invalidReferences) {
         return json(invalidReferences, 400);
+      }
+      if (ledgerEventUsesArchivedProduct(event, database)) {
+        return json(invalidLedgerEvent('productId'), 400);
       }
       if (reconciliationRequiresQuantity(event, database)) {
         return json(invalidLedgerEvent('quantity'), 400);
@@ -243,6 +291,10 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
       if (invalidReferences) {
         return json(invalidReferences, 400);
       }
+      const archivedProductEvent = body.events.find((event) => ledgerEventUsesArchivedProduct(event, database));
+      if (archivedProductEvent) {
+        return json(invalidLedgerEvent('productId'), 400);
+      }
       const duplicateStartingAnchor = body.events.find(
         (event) => isStartingAnchorEvent(event) && productStartingAnchorExists(database, event.productId as string)
       );
@@ -316,6 +368,9 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
       if (invalidReferences) {
         return json(invalidReferences, 400);
       }
+      if (ledgerEventUsesArchivedProduct(event, database)) {
+        return json(invalidLedgerEvent('productId'), 400);
+      }
       if (reconciliationRequiresQuantity(event, database)) {
         return json(invalidLedgerEvent('quantity'), 400);
       }
@@ -378,7 +433,7 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
 
     if (request.method === 'POST' && url.pathname === '/api/providers/refresh') {
       const body = (await request.json()) as {
-        kinds?: Array<'CSI300_CLOSE' | 'SP500_CLOSE' | 'USD_CNY' | 'CN_SAVINGS_BOND_5Y'>;
+        kinds?: BaselineDataPointRecord['kind'][];
         dates?: string[];
       };
       const invalidRefresh = validateProviderRefreshRequest(body);
@@ -387,7 +442,7 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
       }
       const refreshStartedAt = now();
       return refreshProviderData(database, options.baselineProvider ?? createRealBaselineProvider(), {
-        kinds: body.kinds ?? ['USD_CNY', 'CSI300_CLOSE', 'SP500_CLOSE', 'CN_SAVINGS_BOND_5Y'],
+        kinds: body.kinds ?? ['USD_CNY', 'SSE50_CLOSE', 'CSI300_CLOSE', 'SP500_CLOSE', 'NASDAQ100_CLOSE', 'CN_SAVINGS_BOND_5Y'],
         dates: body.dates ?? [defaultDate],
         now: refreshStartedAt,
         finishedAt: now
@@ -527,6 +582,9 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
       if (invalidReferences) {
         return json(invalidReferences, 400);
       }
+      if (ledgerEventUsesArchivedProduct(pending.event, database)) {
+        return json(invalidLedgerEvent('productId'), 400);
+      }
       if (reconciliationRequiresQuantity(pending.event, database)) {
         return json(invalidLedgerEvent('quantity'), 400);
       }
@@ -649,7 +707,11 @@ function listPublicProducts(database: AppDatabase, asOfDate: string): ProductRec
       const status = hasEvents ? derivePublicProductStatus(product, events, asOfDate) : product.status;
       return { ...product, status };
     })
-    .sort((a, b) => Number(a.status === 'closed') - Number(b.status === 'closed') || a.name.localeCompare(b.name));
+    .sort((a, b) =>
+      Number(a.archived === true) - Number(b.archived === true) ||
+      Number(a.status === 'closed') - Number(b.status === 'closed') ||
+      a.name.localeCompare(b.name)
+    );
 }
 
 function derivePublicProductStatus(product: ProductRecord, events: ReturnType<AppDatabase['ledgerEvents']['listAll']>, asOfDate: string): ProductRecord['status'] {
@@ -745,7 +807,7 @@ async function refreshProviderData(
 function providerRefreshGroups(kinds: BaselineDataPointRecord['kind'][]): Array<{ type: 'fx_refresh' | 'market_refresh' | 'baseline_data_refresh'; kinds: BaselineDataPointRecord['kind'][] }> {
   const groups = [
     { type: 'fx_refresh' as const, kinds: kinds.filter((kind) => kind === 'USD_CNY') },
-    { type: 'market_refresh' as const, kinds: kinds.filter((kind) => kind === 'CSI300_CLOSE' || kind === 'SP500_CLOSE') },
+    { type: 'market_refresh' as const, kinds: kinds.filter((kind) => kind === 'SSE50_CLOSE' || kind === 'CSI300_CLOSE' || kind === 'SP500_CLOSE' || kind === 'NASDAQ100_CLOSE') },
     { type: 'baseline_data_refresh' as const, kinds: kinds.filter((kind) => kind === 'CN_SAVINGS_BOND_5Y') }
   ];
   return groups.filter((group) => group.kinds.length > 0);
@@ -842,7 +904,10 @@ type InvalidProviderRefresh = { error: 'invalid_provider_refresh'; field: string
 const accountTypes: AccountType[] = ['bank_wealth', 'fund_platform', 'brokerage', 'cash'];
 const productKinds: ProductKind[] = ['bank_wealth', 'off_exchange_fund', 'exchange_traded_fund', 'stock', 'cash'];
 const productStatuses: ProductStatus[] = ['open', 'closed'];
-const providerRefreshKinds: BaselineDataPointRecord['kind'][] = ['CSI300_CLOSE', 'SP500_CLOSE', 'USD_CNY', 'CN_SAVINGS_BOND_5Y'];
+const feeRuleValues: FeeRule[] = ['fund_channel_0.12%', 'brokerage_0.03%', 'manual_net', 'custom_rate'];
+const productMarketValues: ProductMarket[] = ['CN_FUND', 'SSE', 'SZSE', 'HKEX', 'NASDAQ', 'NYSE', 'BANK_MANUAL', 'MANUAL'];
+const valuationSourceValues: ValuationSource[] = ['auto', 'manual'];
+const providerRefreshKinds: BaselineDataPointRecord['kind'][] = ['SSE50_CLOSE', 'CSI300_CLOSE', 'SP500_CLOSE', 'NASDAQ100_CLOSE', 'USD_CNY', 'CN_SAVINGS_BOND_5Y'];
 const analyticsPeriods: AnalyticsPeriod[] = ['month', 'year_to_date', 'ytd', 'trailing_year', 'year'];
 const analyticsStatuses: Array<ProductStatus | 'all'> = ['open', 'closed', 'all'];
 const analyticsCurrencies: Array<'CNY' | 'USD' | 'all'> = ['CNY', 'USD', 'all'];
@@ -879,6 +944,7 @@ const numericLedgerFields: Array<keyof Pick<LedgerEvent, 'amount' | 'quantity' |
   'marketValue',
   'costBasis'
 ];
+const numericOptionalLedgerFields: Array<keyof Pick<LedgerEvent, 'feeRate' | 'feeAmount' | 'grossAmount'>> = ['feeRate', 'feeAmount', 'grossAmount'];
 
 function validateAccount(account: AccountRecord): InvalidAccount | undefined {
   if (!hasText(account.id)) {
@@ -892,6 +958,21 @@ function validateAccount(account: AccountRecord): InvalidAccount | undefined {
   }
   if (account.baseCurrency !== 'CNY' && account.baseCurrency !== 'USD') {
     return invalidAccount('baseCurrency');
+  }
+  if (account.defaultFeeRule !== undefined && !feeRuleValues.includes(account.defaultFeeRule)) {
+    return invalidAccount('defaultFeeRule');
+  }
+  if (account.defaultFundFeeRule !== undefined && !feeRuleValues.includes(account.defaultFundFeeRule)) {
+    return invalidAccount('defaultFundFeeRule');
+  }
+  if (account.defaultStockFeeRule !== undefined && !feeRuleValues.includes(account.defaultStockFeeRule)) {
+    return invalidAccount('defaultStockFeeRule');
+  }
+  if (!validFeeRate(account.defaultFundFeeRule, account.defaultFundFeeRate)) {
+    return invalidAccount('defaultFundFeeRate');
+  }
+  if (!validFeeRate(account.defaultStockFeeRule, account.defaultStockFeeRate)) {
+    return invalidAccount('defaultStockFeeRate');
   }
 
   return undefined;
@@ -920,8 +1001,40 @@ function validateProduct(product: ProductRecord, database: AppDatabase): Invalid
   if (!productStatuses.includes(product.status)) {
     return invalidProduct('status');
   }
+  if (product.archived !== undefined && typeof product.archived !== 'boolean') {
+    return invalidProduct('archived');
+  }
+  if (product.market !== undefined && !productMarketValues.includes(product.market)) {
+    return invalidProduct('market');
+  }
+  if (product.valuationSource !== undefined && !valuationSourceValues.includes(product.valuationSource)) {
+    return invalidProduct('valuationSource');
+  }
+  if (product.feeRule !== undefined && !feeRuleValues.includes(product.feeRule)) {
+    return invalidProduct('feeRule');
+  }
+  if (!validFeeRate(product.feeRule, product.feeRate)) {
+    return invalidProduct('feeRate');
+  }
+  if ((product.valuationSource ?? 'manual') === 'auto' && productRequiresCode(product.kind) && !hasText(product.code)) {
+    return invalidProduct('code');
+  }
+  if ((product.valuationSource ?? 'manual') === 'auto' && productRequiresCode(product.kind) && product.market === undefined) {
+    return invalidProduct('market');
+  }
 
   return undefined;
+}
+
+function productRequiresCode(kind: ProductKind): boolean {
+  return kind === 'stock' || kind === 'exchange_traded_fund' || kind === 'off_exchange_fund';
+}
+
+function validFeeRate(rule: FeeRule | undefined, rate: number | undefined): boolean {
+  if (rate === undefined) {
+    return rule !== 'custom_rate';
+  }
+  return Number.isFinite(rate) && rate >= 0 && rate <= 1;
 }
 
 function validateLedgerEvent(event: LedgerEvent): InvalidLedgerEvent | undefined {
@@ -945,6 +1058,18 @@ function validateLedgerEvent(event: LedgerEvent): InvalidLedgerEvent | undefined
     if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
       return invalidLedgerEvent(field);
     }
+  }
+  for (const field of numericOptionalLedgerFields) {
+    const value = event[field];
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
+      return invalidLedgerEvent(field);
+    }
+  }
+  if (event.feeRule !== undefined && !feeRuleValues.includes(event.feeRule)) {
+    return invalidLedgerEvent('feeRule');
+  }
+  if (!validFeeRate(event.feeRule, event.feeRate)) {
+    return invalidLedgerEvent('feeRate');
   }
   if (event.dataQuality !== undefined && !dataQualityValues.includes(event.dataQuality)) {
     return invalidLedgerEvent('dataQuality');
@@ -1058,6 +1183,13 @@ function listReferenceProducts(database: AppDatabase, stagedProducts: ProductRec
     byId.set(product.id, product);
   }
   return [...byId.values()];
+}
+
+function ledgerEventUsesArchivedProduct(event: LedgerEvent, database: AppDatabase): boolean {
+  if (!ledgerProductEventTypes.includes(event.type) || event.productId === undefined) {
+    return false;
+  }
+  return database.products.listForRecordDetails().some((product) => product.id === event.productId && product.archived === true);
 }
 
 function cashProductIdsFromProducts(products: ProductRecord[]): Set<string> {
@@ -1386,6 +1518,9 @@ function validateRecurringPlan(plan: RecurringPlanRecord, database: AppDatabase)
   }
   const product = database.products.listForRecordDetails().find((candidate) => candidate.id === plan.productId);
   if (!product) {
+    return invalidRecurringPlan('productId');
+  }
+  if (product.archived === true) {
     return invalidRecurringPlan('productId');
   }
   if (product.kind === 'cash') {

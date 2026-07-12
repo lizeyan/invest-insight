@@ -49,7 +49,7 @@ export async function refreshMarketData(
     now: string;
   }
 ): Promise<{ inserted: number; skipped: number }> {
-  return refreshDataPoints(database, provider, { ...options, kinds: ['CSI300_CLOSE', 'SP500_CLOSE'], type: 'market_refresh' });
+  return refreshDataPoints(database, provider, { ...options, kinds: ['SSE50_CLOSE', 'CSI300_CLOSE', 'SP500_CLOSE', 'NASDAQ100_CLOSE'], type: 'market_refresh' });
 }
 
 export async function refreshDataPoints(
@@ -195,7 +195,8 @@ export function scanDataQualityIssues(
     }
   }
 
-  for (const job of database.jobRuns.list().filter((candidate) => candidate.status === 'failed' && !providerFailureWasRecovered(database, candidate))) {
+  const jobRuns = database.jobRuns.list();
+  for (const job of jobRuns.filter((candidate) => candidate.status === 'failed' && !providerFailureWasRecovered(jobRuns, candidate))) {
     const id = `provider_timeout:${job.id}`;
     if (!existingIds.has(id)) {
       database.dataQualityIssues.save({
@@ -228,7 +229,8 @@ export function scanDataQualityIssues(
 export function listCurrentDataQualityIssues(database: AppDatabase, now: string): DataQualityIssueRecord[] {
   const activeDerivedIssues = deriveCurrentDataQualityIssues(database, now);
   const activeDerivedIssueIds = new Set(activeDerivedIssues.map((issue) => issue.id));
-  const openIssues = filterInactiveDataQualityIssues(database, database.dataQualityIssues.listOpen(), activeDerivedIssueIds);
+  const jobRuns = database.jobRuns.list();
+  const openIssues = filterInactiveDataQualityIssues(database.dataQualityIssues.listOpen(), activeDerivedIssueIds, jobRuns);
   const suppressedIds = activeOrAcceptedIssueIds(database);
   return [
     ...openIssues,
@@ -239,10 +241,11 @@ export function listCurrentDataQualityIssues(database: AppDatabase, now: string)
 export function listExportDataQualityIssues(database: AppDatabase, now: string): DataQualityIssueRecord[] {
   const activeDerivedIssues = deriveCurrentDataQualityIssues(database, now);
   const activeDerivedIssueIds = new Set(activeDerivedIssues.map((issue) => issue.id));
+  const jobRuns = database.jobRuns.list();
   const carriedIssues = filterInactiveDataQualityIssues(
-    database,
     database.dataQualityIssues.listAll().filter((issue) => issue.status === 'open' || issue.status === 'accepted'),
-    activeDerivedIssueIds
+    activeDerivedIssueIds,
+    jobRuns
   );
   const carriedIds = new Set(carriedIssues.map((issue) => issue.id));
   return [
@@ -271,15 +274,15 @@ function deriveCurrentDataQualityIssues(database: AppDatabase, now: string): Dat
 }
 
 function filterInactiveDataQualityIssues(
-  database: AppDatabase,
   issues: DataQualityIssueRecord[],
-  activeDerivedIssueIds: Set<string>
+  activeDerivedIssueIds: Set<string>,
+  jobRuns: JobRunRecord[]
 ): DataQualityIssueRecord[] {
   return issues.filter((issue) => {
     if (isDerivedDataQualityIssue(issue)) {
       return activeDerivedIssueIds.has(issue.id);
     }
-    return !isRecoveredProviderTimeoutIssue(database, issue);
+    return !isRecoveredProviderTimeoutIssue(issue, jobRuns);
   });
 }
 
@@ -289,26 +292,24 @@ function isDerivedDataQualityIssue(issue: DataQualityIssueRecord): boolean {
   );
 }
 
-function isRecoveredProviderTimeoutIssue(database: AppDatabase, issue: DataQualityIssueRecord): boolean {
+function isRecoveredProviderTimeoutIssue(issue: DataQualityIssueRecord, jobRuns: JobRunRecord[]): boolean {
   if (issue.type !== 'provider_timeout' || !issue.id.startsWith('provider_timeout:')) {
     return false;
   }
   const jobId = issue.id.slice('provider_timeout:'.length);
-  const failedJob = database.jobRuns.list().find((job) => job.id === jobId && job.status === 'failed');
-  return failedJob !== undefined && providerFailureWasRecovered(database, failedJob);
+  const failedJob = jobRuns.find((job) => job.id === jobId && job.status === 'failed');
+  return failedJob !== undefined && providerFailureWasRecovered(jobRuns, failedJob);
 }
 
-function providerFailureWasRecovered(database: AppDatabase, failedJob: JobRunRecord): boolean {
+function providerFailureWasRecovered(jobRuns: JobRunRecord[], failedJob: JobRunRecord): boolean {
   const failedAt = failedJob.finishedAt;
-  return database.jobRuns
-    .list()
-    .some(
-      (job) =>
-        job.type === failedJob.type &&
-        job.status === 'success' &&
-        job.finishedAt.localeCompare(failedAt) > 0 &&
-        job.generatedRecords > 0
-    );
+  return jobRuns.some(
+    (job) =>
+      job.type === failedJob.type &&
+      job.status === 'success' &&
+      job.finishedAt.localeCompare(failedAt) > 0 &&
+      job.generatedRecords > 0
+  );
 }
 
 function deriveOrphanProductEventIssues(database: AppDatabase, now: string): DataQualityIssueRecord[] {
@@ -704,7 +705,7 @@ export function generateDueRecurringInvestments(
 
 function isRecurringProductClosed(database: AppDatabase, productId: string, date: string): boolean {
   const product = database.products.listForRecordDetails().find((candidate) => candidate.id === productId);
-  if (product?.status === 'closed') {
+  if (product?.status === 'closed' || product?.archived === true) {
     return true;
   }
   const eventsToDate = listEffectiveLedgerEvents(database).filter((event) => event.date <= date);

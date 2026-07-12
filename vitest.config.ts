@@ -3,8 +3,11 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'jsdom',
+    fileParallelism: false,
     globals: true,
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
+    maxWorkers: 1,
+    pool: 'forks',
     testTimeout: 30_000,
     coverage: {
       provider: 'v8',

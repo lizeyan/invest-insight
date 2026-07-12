@@ -1,4 +1,5 @@
 export type Currency = 'CNY' | 'USD';
+export type FeeRule = 'fund_channel_0.12%' | 'brokerage_0.03%' | 'manual_net' | 'custom_rate';
 
 export type LedgerEventType =
   | 'opening_position'
@@ -40,6 +41,10 @@ export interface LedgerEvent {
   costBasis?: number;
   dataQuality?: DataQuality;
   reason?: string;
+  feeRule?: FeeRule;
+  feeRate?: number;
+  feeAmount?: number;
+  grossAmount?: number;
 }
 
 export interface Revision {

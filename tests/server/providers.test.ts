@@ -48,6 +48,26 @@ describe('real provider adapters', () => {
     });
   });
 
+  it('fetches SSE50 and Nasdaq 100 close values from Stooq CSV', async () => {
+    const fetch = vi.fn(async () => textResponse('Date,Open,High,Low,Close,Volume\n2026-06-18,100,110,90,108.5,0\n'));
+    const provider = new StooqBaselineProvider(fetch);
+
+    await expect(provider.fetch('SSE50_CLOSE', '2026-06-18')).resolves.toMatchObject({
+      id: 'SSE50_CLOSE:2026-06-18',
+      kind: 'SSE50_CLOSE',
+      value: 108.5,
+      currency: 'CNY'
+    });
+    await expect(provider.fetch('NASDAQ100_CLOSE', '2026-06-18')).resolves.toMatchObject({
+      id: 'NASDAQ100_CLOSE:2026-06-18',
+      kind: 'NASDAQ100_CLOSE',
+      value: 108.5,
+      currency: 'USD'
+    });
+    expect(fetch).toHaveBeenCalledWith('https://stooq.com/q/d/l/?s=000016.cn&d1=20260618&d2=20260618&i=d');
+    expect(fetch).toHaveBeenCalledWith('https://stooq.com/q/d/l/?s=%5Endx&d1=20260618&d2=20260618&i=d');
+  });
+
   it('fetches 5-year savings bond rates from announcement text', async () => {
     const html = '第三期储蓄国债（电子式）期限三年，票面年利率为1.63%；第四期储蓄国债（电子式）期限五年，票面年利率为1.70%。';
     const fetch = vi.fn(async () => textResponse(html));
@@ -73,11 +93,15 @@ describe('real provider adapters', () => {
       .fn()
       .mockResolvedValueOnce(jsonResponse({ rates: { CNY: 7.18 }, date: '2026-06-18' }))
       .mockResolvedValueOnce(textResponse('Date,Open,High,Low,Close,Volume\n2026-06-18,3900,4000,3800,3977.55,0\n'))
+      .mockResolvedValueOnce(textResponse('Date,Open,High,Low,Close,Volume\n2026-06-18,2600,2700,2500,2650,0\n'))
+      .mockResolvedValueOnce(textResponse('Date,Open,High,Low,Close,Volume\n2026-06-18,17900,18100,17800,18000,0\n'))
       .mockResolvedValueOnce(textResponse('第四期储蓄国债（电子式）期限五年，票面年利率为1.70%。'));
     const provider = createRealBaselineProvider(fetch);
 
     await expect(provider.fetch('USD_CNY', '2026-06-18')).resolves.toMatchObject({ kind: 'USD_CNY', value: 7.18 });
     await expect(provider.fetch('CSI300_CLOSE', '2026-06-18')).resolves.toMatchObject({ kind: 'CSI300_CLOSE', value: 3977.55 });
+    await expect(provider.fetch('SSE50_CLOSE', '2026-06-18')).resolves.toMatchObject({ kind: 'SSE50_CLOSE', value: 2650 });
+    await expect(provider.fetch('NASDAQ100_CLOSE', '2026-06-18')).resolves.toMatchObject({ kind: 'NASDAQ100_CLOSE', value: 18000 });
     await expect(provider.fetch('CN_SAVINGS_BOND_5Y', '2026-06-18')).resolves.toMatchObject({ kind: 'CN_SAVINGS_BOND_5Y', value: 0.017 });
   });
 

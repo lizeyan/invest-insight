@@ -119,6 +119,26 @@ export function seedDemoData(db: AppDatabase): void {
   }
 
   db.baselineDataPoints.save({
+    id: 'SSE50_CLOSE:2026-01-01',
+    kind: 'SSE50_CLOSE',
+    source: 'fixture',
+    date: '2026-01-01',
+    value: 2620,
+    currency: 'CNY',
+    providerTimestamp: '2026-01-01T15:00:00.000Z',
+    fallback: false
+  });
+  db.baselineDataPoints.save({
+    id: 'SSE50_CLOSE:2026-06-18',
+    kind: 'SSE50_CLOSE',
+    source: 'fixture',
+    date: '2026-06-18',
+    value: 2650,
+    currency: 'CNY',
+    providerTimestamp: '2026-06-18T15:00:00.000Z',
+    fallback: false
+  });
+  db.baselineDataPoints.save({
     id: 'CSI300_CLOSE:2026-01-01',
     kind: 'CSI300_CLOSE',
     source: 'fixture',
@@ -154,6 +174,26 @@ export function seedDemoData(db: AppDatabase): void {
     source: 'fixture',
     date: '2026-06-18',
     value: 5200,
+    currency: 'USD',
+    providerTimestamp: '2026-06-18T15:00:00.000Z',
+    fallback: false
+  });
+  db.baselineDataPoints.save({
+    id: 'NASDAQ100_CLOSE:2026-01-01',
+    kind: 'NASDAQ100_CLOSE',
+    source: 'fixture',
+    date: '2026-01-01',
+    value: 17000,
+    currency: 'USD',
+    providerTimestamp: '2026-01-01T15:00:00.000Z',
+    fallback: false
+  });
+  db.baselineDataPoints.save({
+    id: 'NASDAQ100_CLOSE:2026-06-18',
+    kind: 'NASDAQ100_CLOSE',
+    source: 'fixture',
+    date: '2026-06-18',
+    value: 18000,
     currency: 'USD',
     providerTimestamp: '2026-06-18T15:00:00.000Z',
     fallback: false

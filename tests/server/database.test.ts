@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   createAppDatabase,
   type AppDatabase,
@@ -7,24 +11,45 @@ import {
 } from '../../src/server/database';
 
 let database: AppDatabase | undefined;
+let tempDir: string | undefined;
 
 afterEach(() => {
   database?.close();
   database = undefined;
+  if (tempDir !== undefined) {
+    rmSync(tempDir, { recursive: true, force: true });
+    tempDir = undefined;
+  }
 });
 
 describe('SQLite database repositories', () => {
   it('persists accounts, products, and ledger events', () => {
     database = createAppDatabase(':memory:');
 
-    database.accounts.save({ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' });
+    database.accounts.save({
+      id: 'fund-account',
+      name: '天天基金',
+      type: 'fund_platform',
+      baseCurrency: 'CNY',
+      defaultFeeRule: 'fund_channel_0.12%',
+      defaultFundFeeRule: 'custom_rate',
+      defaultFundFeeRate: 0.0015,
+      defaultStockFeeRule: 'brokerage_0.03%',
+      defaultStockFeeRate: 0.0003
+    });
     database.products.save({
       id: 'fund-001',
       accountId: 'fund-account',
       name: '易方达沪深300ETF联接',
       kind: 'off_exchange_fund',
       currency: 'CNY',
-      status: 'open'
+      status: 'open',
+      code: '110020',
+      market: 'CN_FUND',
+      valuationSource: 'auto',
+      providerSymbol: 'CN_FUND:110020',
+      feeRule: 'custom_rate',
+      feeRate: 0.002
     });
     database.ledgerEvents.save({
       id: 'open-fund',
@@ -36,18 +61,81 @@ describe('SQLite database repositories', () => {
       quantity: 82410.55,
       marketValue: 97511.36,
       costBasis: 88000,
-      dataQuality: 'opening_cost_known'
+      dataQuality: 'opening_cost_known',
+      feeRule: 'manual_net',
+      feeRate: 0,
+      feeAmount: 12.34,
+      grossAmount: 97523.7
     });
 
     expect(database.accounts.list()).toEqual([
-      { id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' }
+      {
+        id: 'fund-account',
+        name: '天天基金',
+        type: 'fund_platform',
+        baseCurrency: 'CNY',
+        defaultFeeRule: 'fund_channel_0.12%',
+        defaultFundFeeRule: 'custom_rate',
+        defaultFundFeeRate: 0.0015,
+        defaultStockFeeRule: 'brokerage_0.03%',
+        defaultStockFeeRate: 0.0003
+      }
     ]);
     expect(database.products.listForRecordDetails()).toMatchObject([
-      { id: 'fund-001', name: '易方达沪深300ETF联接', status: 'open' }
+      {
+        id: 'fund-001',
+        name: '易方达沪深300ETF联接',
+        status: 'open',
+        code: '110020',
+        market: 'CN_FUND',
+        valuationSource: 'auto',
+        providerSymbol: 'CN_FUND:110020',
+        feeRule: 'custom_rate',
+        feeRate: 0.002
+      }
     ]);
     expect(database.ledgerEvents.listByProduct('fund-001')).toMatchObject([
-      { id: 'open-fund', type: 'opening_position', quantity: 82410.55, dataQuality: 'opening_cost_known' }
+      {
+        id: 'open-fund',
+        type: 'opening_position',
+        quantity: 82410.55,
+        dataQuality: 'opening_cost_known',
+        feeRule: 'manual_net',
+        feeRate: 0,
+        feeAmount: 12.34,
+        grossAmount: 97523.7
+      }
     ]);
+  });
+
+  it('persists archived products and orders them after active and closed products', () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' });
+
+    const products: ProductRecord[] = [
+      { id: 'archived-fund', accountId: 'fund-account', name: '误建产品', kind: 'off_exchange_fund', currency: 'CNY', status: 'open', archived: true },
+      { id: 'closed-fund', accountId: 'fund-account', name: '已赎回基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'closed' },
+      { id: 'open-fund', accountId: 'fund-account', name: '当前基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' }
+    ];
+    products.forEach((product) => database!.products.save(product));
+
+    expect(database.products.listForRecordDetails()).toMatchObject([
+      { id: 'open-fund', archived: false },
+      { id: 'closed-fund', archived: false },
+      { id: 'archived-fund', archived: true }
+    ]);
+  });
+
+  it('deletes products only from the product repository without touching ledger records', () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' });
+    database.products.save({ id: 'unused-fund', accountId: 'fund-account', name: '误建基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open', archived: true });
+
+    expect(database.products.setArchived('unused-fund', false)).toMatchObject({ id: 'unused-fund', archived: false });
+    expect(database.products.setArchived('missing-fund', true)).toBeUndefined();
+    expect(database.products.delete('unused-fund')).toBe(true);
+    expect(database.products.listForRecordDetails()).toEqual([]);
+    expect(database.products.delete('unused-fund')).toBe(false);
   });
 
   it('stores account-only cash-flow events without a product id', () => {
@@ -64,6 +152,44 @@ describe('SQLite database repositories', () => {
 
     expect(database.ledgerEvents.listAll()).toMatchObject([
       { id: 'account-deposit', type: 'deposit', accountId: 'fund-account', productId: undefined, amount: 1000 }
+    ]);
+  });
+
+  it('migrates legacy ledger events so account-only cash flows can omit product id', () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'investment-ledger-'));
+    const databasePath = join(tempDir, 'legacy.sqlite');
+    const legacy = new DatabaseSync(databasePath);
+    legacy.exec(`
+      CREATE TABLE ledger_events (
+        id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        type TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        currency TEXT NOT NULL,
+        amount REAL,
+        quantity REAL,
+        market_value REAL,
+        cost_basis REAL,
+        data_quality TEXT,
+        reason TEXT
+      );
+    `);
+    legacy.close();
+    database = createAppDatabase(databasePath);
+    database.accounts.save({ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' });
+
+    database.ledgerEvents.save({
+      id: 'account-deposit',
+      date: '2026-06-18',
+      type: 'deposit',
+      accountId: 'fund-account',
+      currency: 'CNY',
+      amount: 1000
+    } as Parameters<typeof database.ledgerEvents.save>[0]);
+
+    expect(database.ledgerEvents.listAll()).toMatchObject([
+      { id: 'account-deposit', type: 'deposit', productId: undefined, amount: 1000 }
     ]);
   });
 

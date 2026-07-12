@@ -1263,6 +1263,55 @@ describe('background jobs', () => {
     expect(scanDataQualityIssues(database, '2026-06-18T10:03:00.000Z')).toEqual({ created: 0 });
   });
 
+  it('filters many provider timeout risks without rereading job history for every issue', () => {
+    database = createAppDatabase(':memory:');
+    for (let index = 0; index < 40; index += 1) {
+      const type = index % 2 === 0 ? 'market_refresh' : 'fx_refresh';
+      const minute = String(index).padStart(2, '0');
+      const id = `${type}:2026-06-18T09:${minute}:00.000Z`;
+      database.jobRuns.save({
+        id,
+        type,
+        status: 'failed',
+        startedAt: `2026-06-18T09:${minute}:00.000Z`,
+        finishedAt: `2026-06-18T09:${minute}:30.000Z`,
+        generatedRecords: 0,
+        skippedRecords: 0,
+        error: 'timeout'
+      });
+      database.dataQualityIssues.save({
+        id: `provider_timeout:${id}`,
+        type: 'provider_timeout',
+        severity: 'error',
+        status: 'open',
+        message: 'Provider 超时',
+        suggestedAction: '检查 provider 配置或网络后重试',
+        createdAt: `2026-06-18T09:${minute}:31.000Z`
+      });
+    }
+    database.jobRuns.save({
+      id: 'market_refresh:2026-06-18T10:00:00.000Z',
+      type: 'market_refresh',
+      status: 'success',
+      startedAt: '2026-06-18T10:00:00.000Z',
+      finishedAt: '2026-06-18T10:01:00.000Z',
+      generatedRecords: 1,
+      skippedRecords: 0
+    });
+    const originalJobList = database.jobRuns.list;
+    let jobListCalls = 0;
+    database.jobRuns.list = () => {
+      jobListCalls += 1;
+      return originalJobList();
+    };
+
+    const issues = listCurrentDataQualityIssues(database, '2026-06-18T10:02:00.000Z');
+
+    expect(issues.map((issue) => issue.id).every((id) => id.startsWith('provider_timeout:fx_refresh:'))).toBe(true);
+    expect(issues).toHaveLength(20);
+    expect(jobListCalls).toBeLessThanOrEqual(2);
+  });
+
   it('creates an actionable data-quality issue when USD holdings have no cached FX rate', () => {
     database = createAppDatabase(':memory:');
     database.accounts.save({ id: 'usd-account', name: '美元账户', type: 'brokerage', baseCurrency: 'USD' });

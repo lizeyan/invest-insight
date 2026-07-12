@@ -166,7 +166,6 @@ describe('local API handler', () => {
     await expect(response.json()).resolves.toEqual({ error: 'invalid_date', field: 'date' });
   });
 
-
   it('looks up product metadata by code for product creation forms', async () => {
     database = seededDatabase();
     const api = createApiHandler(database);
@@ -237,6 +236,175 @@ describe('local API handler', () => {
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ error: 'product_metadata_not_found', code: '999999' });
+  });
+
+  it('deletes products that have no ledger records', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' });
+    database.products.save({
+      id: 'mistake-fund',
+      accountId: 'fund-account',
+      name: '误建基金',
+      kind: 'off_exchange_fund',
+      currency: 'CNY',
+      status: 'open'
+    });
+    const api = createApiHandler(database);
+
+    const response = await api(deleteRequest('http://127.0.0.1/api/products/mistake-fund'));
+    const products = await api(new Request('http://127.0.0.1/api/products')).then((result) => result.json());
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true, productId: 'mistake-fund' });
+    expect(products.products).toEqual([]);
+  });
+
+  it('rejects deleting products with ledger records and archives them instead', async () => {
+    database = seededDatabase();
+    database.products.save({
+      id: 'unused-fund',
+      accountId: 'fund-account',
+      name: '误建未使用基金',
+      kind: 'off_exchange_fund',
+      currency: 'CNY',
+      status: 'open'
+    });
+    const api = createApiHandler(database);
+
+    const rejectedDelete = await api(deleteRequest('http://127.0.0.1/api/products/fund-001'));
+    const archive = await api(patchJsonRequest('http://127.0.0.1/api/products/fund-001/archive', { archived: true }));
+    const products = await api(new Request('http://127.0.0.1/api/products')).then((result) => result.json());
+
+    expect(rejectedDelete.status).toBe(409);
+    await expect(rejectedDelete.json()).resolves.toEqual({ error: 'product_has_ledger_records' });
+    expect(archive.status).toBe(200);
+    await expect(archive.json()).resolves.toMatchObject({ ok: true, product: { id: 'fund-001', archived: true } });
+    expect(products.products.map((product: { id: string }) => product.id)).toEqual(['unused-fund', 'closed-fund', 'fund-001']);
+    expect(products.products.at(-1)).toMatchObject({ id: 'fund-001', archived: true });
+    expect(database.ledgerEvents.listByProduct('fund-001')).toHaveLength(1);
+  });
+
+  it('handles product delete/archive edge cases and blocks archived products from new records', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' });
+    database.products.save({
+      id: 'archived-fund',
+      accountId: 'fund-account',
+      name: '已存档基金',
+      kind: 'off_exchange_fund',
+      currency: 'CNY',
+      status: 'open',
+      archived: true
+    });
+    database.products.save({
+      id: 'unused-fund',
+      accountId: 'fund-account',
+      name: '未使用基金',
+      kind: 'off_exchange_fund',
+      currency: 'CNY',
+      status: 'open',
+      archived: true
+    });
+    database.pendingEntries.save({
+      id: 'pending-archived',
+      planId: 'sip-archived',
+      status: 'pending',
+      generatedAt: '2026-06-18T09:00:00.000Z',
+      event: {
+        id: 'pending-archived-buy',
+        date: '2026-06-18',
+        type: 'buy',
+        accountId: 'fund-account',
+        productId: 'archived-fund',
+        currency: 'CNY',
+        amount: 1000,
+        quantity: 100
+      }
+    });
+    const api = createApiHandler(database);
+
+    const missingMetadata = await api(new Request('http://127.0.0.1/api/product-metadata'));
+    const missingDelete = await api(deleteRequest('http://127.0.0.1/api/products/missing-fund'));
+    const invalidArchiveBody = await api(patchJsonRequest('http://127.0.0.1/api/products/archived-fund/archive', {}));
+    const missingArchive = await api(patchJsonRequest('http://127.0.0.1/api/products/missing-fund/archive', { archived: true }));
+    const unarchive = await api(patchJsonRequest('http://127.0.0.1/api/products/unused-fund/archive', { archived: false }));
+    const invalidArchivedProduct = await api(
+      rawJsonRequest('http://127.0.0.1/api/products', '{"id":"bad-archived","accountId":"fund-account","name":"坏产品","kind":"off_exchange_fund","currency":"CNY","status":"open","archived":"yes"}')
+    );
+    const archivedLedgerEvent = await api(
+      jsonRequest('http://127.0.0.1/api/ledger-events', {
+        id: 'buy-archived',
+        date: '2026-06-18',
+        type: 'buy',
+        accountId: 'fund-account',
+        productId: 'archived-fund',
+        currency: 'CNY',
+        amount: 1000,
+        quantity: 100
+      })
+    );
+    const archivedOpeningImport = await api(
+      jsonRequest('http://127.0.0.1/api/onboarding/opening-positions', {
+        events: [
+          {
+            id: 'open-archived',
+            date: '2026-06-18',
+            type: 'opening_position',
+            accountId: 'fund-account',
+            productId: 'archived-fund',
+            currency: 'CNY',
+            quantity: 100,
+            marketValue: 1000,
+            costBasis: 1000,
+            dataQuality: 'opening_cost_known'
+          }
+        ]
+      })
+    );
+    const archivedReconcile = await api(
+      jsonRequest('http://127.0.0.1/api/products/archived-fund/reconcile-position', {
+        id: 'reconcile-archived',
+        date: '2026-06-18',
+        accountId: 'fund-account',
+        currency: 'CNY',
+        quantity: 100,
+        marketValue: 1000,
+        costBasis: 1000,
+        reason: '对账'
+      })
+    );
+    const archivedPendingConfirm = await api(jsonRequest('http://127.0.0.1/api/pending-entries/pending-archived/confirm', {}));
+    const archivedRecurringPlan = await api(
+      jsonRequest('http://127.0.0.1/api/recurring-plans', {
+        id: 'sip-archived',
+        accountId: 'fund-account',
+        productId: 'archived-fund',
+        amount: 1000,
+        currency: 'CNY',
+        frequency: 'monthly',
+        nextRunDate: '2026-07-18',
+        status: 'active'
+      })
+    );
+
+    expect(missingMetadata.status).toBe(400);
+    await expect(missingMetadata.json()).resolves.toEqual({ error: 'invalid_product_metadata', field: 'code' });
+    expect(missingDelete.status).toBe(404);
+    await expect(missingDelete.json()).resolves.toEqual({ error: 'not_found' });
+    expect(invalidArchiveBody.status).toBe(400);
+    await expect(invalidArchiveBody.json()).resolves.toEqual({ error: 'invalid_product', field: 'archived' });
+    expect(missingArchive.status).toBe(404);
+    await expect(missingArchive.json()).resolves.toEqual({ error: 'not_found' });
+    expect(unarchive.status).toBe(200);
+    await expect(unarchive.json()).resolves.toMatchObject({ product: { id: 'unused-fund', archived: false } });
+    expect(invalidArchivedProduct.status).toBe(400);
+    await expect(invalidArchivedProduct.json()).resolves.toEqual({ error: 'invalid_product', field: 'archived' });
+    for (const response of [archivedLedgerEvent, archivedOpeningImport, archivedReconcile, archivedPendingConfirm]) {
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: 'invalid_ledger_event', field: 'productId' });
+    }
+    expect(archivedRecurringPlan.status).toBe(400);
+    await expect(archivedRecurringPlan.json()).resolves.toEqual({ error: 'invalid_recurring_plan', field: 'productId' });
   });
 
   it('uses saved revisions when calculating portfolio summary', async () => {
@@ -2777,7 +2945,8 @@ describe('local API handler', () => {
         id: 'broker',
         name: '华泰证券',
         type: 'brokerage',
-        baseCurrency: 'CNY'
+        baseCurrency: 'CNY',
+        defaultFeeRule: 'brokerage_0.03%'
       })
     );
     const productResponse = await api(
@@ -2787,14 +2956,95 @@ describe('local API handler', () => {
         name: '贵州茅台',
         kind: 'stock',
         currency: 'CNY',
-        status: 'open'
+        status: 'open',
+        code: '600519',
+        market: 'SSE',
+        valuationSource: 'auto',
+        providerSymbol: 'SSE:600519',
+        feeRule: 'manual_net'
       })
     );
 
     expect(accountResponse.status).toBe(201);
+    await expect(accountResponse.clone().json()).resolves.toMatchObject({ account: { id: 'broker', defaultFeeRule: 'brokerage_0.03%' } });
     expect(productResponse.status).toBe(201);
-    expect(database.accounts.list()).toMatchObject([{ id: 'broker', name: '华泰证券' }]);
-    expect(database.products.listForRecordDetails()).toMatchObject([{ id: 'stock-001', name: '贵州茅台', kind: 'stock' }]);
+    expect(database.accounts.list()).toMatchObject([{ id: 'broker', name: '华泰证券', defaultFeeRule: 'brokerage_0.03%' }]);
+    expect(database.products.listForRecordDetails()).toMatchObject([
+      { id: 'stock-001', name: '贵州茅台', kind: 'stock', code: '600519', market: 'SSE', valuationSource: 'auto', providerSymbol: 'SSE:600519', feeRule: 'manual_net' }
+    ]);
+  });
+
+  it('updates existing accounts through API without creating a duplicate account', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({
+      id: 'broker',
+      name: '华泰证券',
+      type: 'brokerage',
+      baseCurrency: 'CNY',
+      defaultFundFeeRule: 'fund_channel_0.12%',
+      defaultStockFeeRule: 'brokerage_0.03%'
+    });
+    const api = createApiHandler(database);
+
+    const response = await api(
+      patchJsonRequest('http://127.0.0.1/api/accounts/broker', {
+        id: 'broker',
+        name: '华泰证券账户',
+        type: 'brokerage',
+        baseCurrency: 'CNY',
+        defaultFundFeeRule: 'custom_rate',
+        defaultFundFeeRate: 0.0015,
+        defaultStockFeeRule: 'custom_rate',
+        defaultStockFeeRate: 0.00025
+      })
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.clone().json()).resolves.toMatchObject({
+      account: {
+        id: 'broker',
+        defaultFundFeeRule: 'custom_rate',
+        defaultFundFeeRate: 0.0015,
+        defaultStockFeeRule: 'custom_rate',
+        defaultStockFeeRate: 0.00025
+      }
+    });
+    expect(database.accounts.list()).toEqual([
+      {
+        id: 'broker',
+        name: '华泰证券账户',
+        type: 'brokerage',
+        baseCurrency: 'CNY',
+        defaultFeeRule: 'custom_rate',
+        defaultFundFeeRule: 'custom_rate',
+        defaultFundFeeRate: 0.0015,
+        defaultStockFeeRule: 'custom_rate',
+        defaultStockFeeRate: 0.00025
+      }
+    ]);
+  });
+
+  it('rejects invalid account update requests and invalid ledger fee snapshots', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' });
+    database.products.save({ id: 'stock-001', accountId: 'broker', name: '贵州茅台', kind: 'stock', currency: 'CNY', status: 'open' });
+    const api = createApiHandler(database);
+
+    const mismatchedId = await api(patchJsonRequest('http://127.0.0.1/api/accounts/broker', { id: 'other', name: 'x', type: 'brokerage', baseCurrency: 'CNY' }));
+    const missingAccount = await api(patchJsonRequest('http://127.0.0.1/api/accounts/missing', { id: 'missing', name: 'x', type: 'brokerage', baseCurrency: 'CNY' }));
+    const invalidFundFee = await api(patchJsonRequest('http://127.0.0.1/api/accounts/broker', { id: 'broker', name: 'x', type: 'brokerage', baseCurrency: 'CNY', defaultFundFeeRule: 'bad' }));
+    const invalidStockFeeRate = await api(patchJsonRequest('http://127.0.0.1/api/accounts/broker', { id: 'broker', name: 'x', type: 'brokerage', baseCurrency: 'CNY', defaultStockFeeRule: 'custom_rate' }));
+    const invalidLedgerFeeRule = await api(jsonRequest('http://127.0.0.1/api/ledger-events', { id: 'bad-fee-rule', date: '2026-06-19', type: 'buy', accountId: 'broker', productId: 'stock-001', currency: 'CNY', amount: 1000, quantity: 1, feeRule: 'bad' }));
+    const invalidLedgerFeeRate = await api(jsonRequest('http://127.0.0.1/api/ledger-events', { id: 'bad-fee-rate', date: '2026-06-19', type: 'buy', accountId: 'broker', productId: 'stock-001', currency: 'CNY', amount: 1000, quantity: 1, feeRule: 'custom_rate' }));
+    const invalidLedgerFeeAmount = await api(jsonRequest('http://127.0.0.1/api/ledger-events', { id: 'bad-fee-amount', date: '2026-06-19', type: 'buy', accountId: 'broker', productId: 'stock-001', currency: 'CNY', amount: 1000, quantity: 1, feeAmount: -1 }));
+
+    await expect(mismatchedId.json()).resolves.toEqual({ error: 'invalid_account', field: 'id' });
+    await expect(missingAccount.json()).resolves.toEqual({ error: 'invalid_account', field: 'id' });
+    await expect(invalidFundFee.json()).resolves.toEqual({ error: 'invalid_account', field: 'defaultFundFeeRule' });
+    await expect(invalidStockFeeRate.json()).resolves.toEqual({ error: 'invalid_account', field: 'defaultStockFeeRate' });
+    await expect(invalidLedgerFeeRule.json()).resolves.toEqual({ error: 'invalid_ledger_event', field: 'feeRule' });
+    await expect(invalidLedgerFeeRate.json()).resolves.toEqual({ error: 'invalid_ledger_event', field: 'feeRate' });
+    await expect(invalidLedgerFeeAmount.json()).resolves.toEqual({ error: 'invalid_ledger_event', field: 'feeAmount' });
   });
 
   it('rejects invalid accounts and products before they enter record workflows', async () => {
@@ -2841,6 +3091,40 @@ describe('local API handler', () => {
         }),
         'invalid_account',
         'baseCurrency'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/accounts', {
+          id: 'bad-fee-account',
+          name: '坏费率账户',
+          type: 'brokerage',
+          baseCurrency: 'CNY',
+          defaultFeeRule: 'free'
+        }),
+        'invalid_account',
+        'defaultFeeRule'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/accounts', {
+          id: 'bad-stock-fee-account',
+          name: '坏股票费率账户',
+          type: 'brokerage',
+          baseCurrency: 'CNY',
+          defaultStockFeeRule: 'free'
+        }),
+        'invalid_account',
+        'defaultStockFeeRule'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/accounts', {
+          id: 'bad-fund-custom-rate-account',
+          name: '坏基金自定义费率账户',
+          type: 'brokerage',
+          baseCurrency: 'CNY',
+          defaultFundFeeRule: 'custom_rate',
+          defaultFundFeeRate: -0.1
+        }),
+        'invalid_account',
+        'defaultFundFeeRate'
       ],
       [
         jsonRequest('http://127.0.0.1/api/products', {
@@ -2925,6 +3209,125 @@ describe('local API handler', () => {
         }),
         'invalid_product',
         'status'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/products', {
+          id: 'missing-auto-code-product',
+          accountId: 'broker',
+          name: '缺少代码产品',
+          kind: 'stock',
+          currency: 'CNY',
+          status: 'open',
+          valuationSource: 'auto',
+          market: 'SSE'
+        }),
+        'invalid_product',
+        'code'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/products', {
+          id: 'missing-auto-etf-code-product',
+          accountId: 'broker',
+          name: '缺少 ETF 代码产品',
+          kind: 'exchange_traded_fund',
+          currency: 'CNY',
+          status: 'open',
+          valuationSource: 'auto',
+          market: 'SSE'
+        }),
+        'invalid_product',
+        'code'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/products', {
+          id: 'missing-auto-fund-code-product',
+          accountId: 'broker',
+          name: '缺少基金代码产品',
+          kind: 'off_exchange_fund',
+          currency: 'CNY',
+          status: 'open',
+          valuationSource: 'auto',
+          market: 'CN_FUND'
+        }),
+        'invalid_product',
+        'code'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/products', {
+          id: 'bad-market-product',
+          accountId: 'broker',
+          name: '坏市场产品',
+          kind: 'stock',
+          currency: 'CNY',
+          status: 'open',
+          code: '600519',
+          market: 'A_SHARE',
+          valuationSource: 'auto'
+        }),
+        'invalid_product',
+        'market'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/products', {
+          id: 'bad-valuation-source-product',
+          accountId: 'broker',
+          name: '坏估值来源产品',
+          kind: 'stock',
+          currency: 'CNY',
+          status: 'open',
+          code: '600519',
+          market: 'SSE',
+          valuationSource: 'realtime'
+        }),
+        'invalid_product',
+        'valuationSource'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/products', {
+          id: 'missing-auto-market-product',
+          accountId: 'broker',
+          name: '缺少市场产品',
+          kind: 'stock',
+          currency: 'CNY',
+          status: 'open',
+          code: '600519',
+          valuationSource: 'auto'
+        }),
+        'invalid_product',
+        'market'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/products', {
+          id: 'bad-product-fee',
+          accountId: 'broker',
+          name: '坏产品费率',
+          kind: 'stock',
+          currency: 'CNY',
+          status: 'open',
+          code: '600519',
+          market: 'SSE',
+          valuationSource: 'auto',
+          feeRule: 'free'
+        }),
+        'invalid_product',
+        'feeRule'
+      ],
+      [
+        jsonRequest('http://127.0.0.1/api/products', {
+          id: 'bad-product-fee-rate',
+          accountId: 'broker',
+          name: '坏产品自定义费率',
+          kind: 'stock',
+          currency: 'CNY',
+          status: 'open',
+          code: '600519',
+          market: 'SSE',
+          valuationSource: 'auto',
+          feeRule: 'custom_rate',
+          feeRate: -0.01
+        }),
+        'invalid_product',
+        'feeRate'
       ]
     ];
 
@@ -2934,7 +3337,19 @@ describe('local API handler', () => {
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({ error, field });
     }
-    expect(database.accounts.list()).toEqual([{ id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' }]);
+    expect(database.accounts.list()).toEqual([
+      {
+        id: 'broker',
+        name: '华泰证券',
+        type: 'brokerage',
+        baseCurrency: 'CNY',
+        defaultFeeRule: 'fund_channel_0.12%',
+        defaultFundFeeRule: 'fund_channel_0.12%',
+        defaultFundFeeRate: undefined,
+        defaultStockFeeRule: 'brokerage_0.03%',
+        defaultStockFeeRate: undefined
+      }
+    ]);
     expect(database.products.listForRecordDetails()).toEqual([]);
   });
 
@@ -2974,7 +3389,19 @@ describe('local API handler', () => {
     expect(duplicateProduct.status).toBe(400);
     await expect(duplicateAccount.json()).resolves.toEqual({ error: 'invalid_account', field: 'id' });
     await expect(duplicateProduct.json()).resolves.toEqual({ error: 'invalid_product', field: 'id' });
-    expect(database.accounts.list()).toEqual([{ id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' }]);
+    expect(database.accounts.list()).toEqual([
+      {
+        id: 'broker',
+        name: '华泰证券',
+        type: 'brokerage',
+        baseCurrency: 'CNY',
+        defaultFeeRule: 'fund_channel_0.12%',
+        defaultFundFeeRule: 'fund_channel_0.12%',
+        defaultFundFeeRate: undefined,
+        defaultStockFeeRule: 'brokerage_0.03%',
+        defaultStockFeeRate: undefined
+      }
+    ]);
     expect(database.products.listForRecordDetails()).toMatchObject([{ id: 'stock-001', name: '贵州茅台', kind: 'stock', status: 'open' }]);
   });
 
@@ -2987,7 +3414,17 @@ describe('local API handler', () => {
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(body.accounts).toEqual([{ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' }]);
+    expect(body.accounts).toEqual([
+      {
+        id: 'fund-account',
+        name: '天天基金',
+        type: 'fund_platform',
+        baseCurrency: 'CNY',
+        defaultFeeRule: 'fund_channel_0.12%',
+        defaultFundFeeRule: 'fund_channel_0.12%',
+        defaultStockFeeRule: 'fund_channel_0.12%'
+      }
+    ]);
   });
 
   it('returns operation details for a selected product', async () => {
@@ -4281,7 +4718,10 @@ describe('local API handler', () => {
         currency: 'CNY',
         amount: 1000,
         quantity: 888.88,
-        dataQuality: 'exact_history'
+        dataQuality: 'exact_history',
+        feeRule: 'fund_channel_0.12%',
+        feeAmount: 1.2,
+        grossAmount: 1001.2
       })
     );
     const openingResponse = await api(
@@ -4317,7 +4757,7 @@ describe('local API handler', () => {
     expect(openingResponse.status).toBe(201);
     expect(database.ledgerEvents.listByProduct('fund-001')).toMatchObject([
       { id: 'open-fund' },
-      { id: 'buy-more', type: 'buy', amount: 1000, dataQuality: 'exact_history' }
+      { id: 'buy-more', type: 'buy', amount: 1000, dataQuality: 'exact_history', feeRule: 'fund_channel_0.12%', feeAmount: 1.2, grossAmount: 1001.2 }
     ]);
     expect(database.ledgerEvents.listByProduct('fund-002')).toMatchObject([
       { id: 'open-new-product', type: 'opening_position' }
@@ -6415,7 +6855,7 @@ describe('local API handler', () => {
     const response = await api(jsonRequest('http://127.0.0.1/api/providers/refresh', {}));
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ inserted: 4, skipped: 0 });
+    await expect(response.json()).resolves.toEqual({ inserted: 6, skipped: 0 });
   });
 
   it('returns a failed provider refresh response and records the failed job', async () => {
@@ -8733,4 +9173,8 @@ function patchJsonRequest(url: string, body: unknown): Request {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body)
   });
+}
+
+function deleteRequest(url: string): Request {
+  return new Request(url, { method: 'DELETE' });
 }

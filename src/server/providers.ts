@@ -3,10 +3,13 @@ import type { BaselineProvider } from './jobs';
 
 type FetchLike = (url: string) => Promise<Response>;
 
-const stooqSymbols: Record<'CSI300_CLOSE' | 'SP500_CLOSE', string> = {
+const stooqSymbols: Record<'SSE50_CLOSE' | 'CSI300_CLOSE' | 'SP500_CLOSE' | 'NASDAQ100_CLOSE', string> = {
+  SSE50_CLOSE: '000016.cn',
   CSI300_CLOSE: '000300.cn',
-  SP500_CLOSE: '^spx'
+  SP500_CLOSE: '^spx',
+  NASDAQ100_CLOSE: '^ndx'
 };
+const stooqKinds = Object.keys(stooqSymbols) as Array<keyof typeof stooqSymbols>;
 const defaultSavingsBondAnnouncementUrl = 'https://www.boc.cn/pbservice/bi2/202606/t20260608_25671646.html';
 
 export class FrankfurterFxProvider {
@@ -45,11 +48,11 @@ export class StooqBaselineProvider {
   constructor(private readonly fetchImpl: FetchLike = fetch) {}
 
   async fetch(kind: BaselineDataPointRecord['kind'], date: string): Promise<BaselineDataPointRecord> {
-    if (kind !== 'CSI300_CLOSE' && kind !== 'SP500_CLOSE') {
+    if (!stooqKinds.includes(kind as keyof typeof stooqSymbols)) {
       throw new Error(`Stooq does not support ${kind}`);
     }
 
-    const encodedSymbol = encodeURIComponent(stooqSymbols[kind]);
+    const encodedSymbol = encodeURIComponent(stooqSymbols[kind as keyof typeof stooqSymbols]);
     const compactDate = date.replaceAll('-', '');
     const url = `https://stooq.com/q/d/l/?s=${encodedSymbol}&d1=${compactDate}&d2=${compactDate}&i=d`;
     const response = await this.fetchImpl(url);
@@ -64,7 +67,7 @@ export class StooqBaselineProvider {
       source: 'Stooq',
       date,
       value: close,
-      currency: kind === 'SP500_CLOSE' ? 'USD' : 'CNY',
+      currency: kind === 'SP500_CLOSE' || kind === 'NASDAQ100_CLOSE' ? 'USD' : 'CNY',
       providerTimestamp: `${date}T15:00:00.000Z`,
       fallback: false
     };
@@ -111,7 +114,7 @@ export function createRealBaselineProvider(fetchImpl: FetchLike = fetch): Baseli
       if (kind === 'USD_CNY') {
         return frankfurter.fetch(kind, date);
       }
-      if (kind === 'CSI300_CLOSE' || kind === 'SP500_CLOSE') {
+      if (stooqKinds.includes(kind as keyof typeof stooqSymbols)) {
         return stooq.fetch(kind, date);
       }
       return savingsBond.fetch(kind, date);

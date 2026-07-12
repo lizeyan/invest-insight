@@ -2,13 +2,24 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import '@testing-library/jest-dom/vitest';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { App, PortfolioCompositionChart } from '../../src/ui/App';
+import { App, PortfolioCompositionChart, resolveOpeningPositionValues } from '../../src/ui/App';
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe('App shell', () => {
+  it('resolves opening-position values when one of quantity or market value is omitted', () => {
+    expect(resolveOpeningPositionValues({ usesQuantity: true, quantity: '', marketValue: '300', unitValue: '3' })).toMatchObject({
+      quantity: 100,
+      marketValue: 300
+    });
+    expect(resolveOpeningPositionValues({ usesQuantity: true, quantity: '100', marketValue: '', unitValue: '2.5' })).toMatchObject({
+      quantity: 100,
+      marketValue: 250
+    });
+  });
+
   it('renders dashboard summary, next action, data-quality issue, and backup status', async () => {
     const fetchMock = mockFetch({ acceptedRiskCount: 2 });
     const today = testTodayIsoDate();
@@ -17,7 +28,6 @@ describe('App shell', () => {
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: '投资总览' })).toBeInTheDocument();
-    expect(screen.getByLabelText('记录日期')).toHaveValue(today);
     expect(screen.getAllByText('¥97,511.36').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('XIRR')).toBeInTheDocument();
     expect(screen.getByText('TWR')).toBeInTheDocument();
@@ -35,8 +45,8 @@ describe('App shell', () => {
     expect(screen.getByText('总资产').closest('article')).toHaveClass('heroMetric', 'total');
     expect(screen.getByText('本月收益')).toBeInTheDocument();
     expect(screen.getByText('¥320.00 · +3.20%')).toBeInTheDocument();
-    expect(screen.getByLabelText('快速记录对象')).toBeInTheDocument();
-    expect(screen.getByLabelText('快速记录指挥区')).toHaveClass('commandPanel');
+    expect(screen.queryByLabelText('快速记录指挥区')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '快速记录' })).toBeInTheDocument();
     expect(screen.getByLabelText('组合资产结构图')).toBeInTheDocument();
     expect(screen.getAllByText('主动基金').length).toBeGreaterThan(0);
     expect(fetchMock).toHaveBeenCalledWith(`/api/portfolio/summary?asOfDate=${today}`);
@@ -53,12 +63,29 @@ describe('App shell', () => {
     expect(screen.getByText('数据质量事项')).toBeInTheDocument();
   });
 
-  it('keeps quick-record operation details in tooltips instead of visible explanatory copy', async () => {
+  it('moves quick record into a standalone navigation page', async () => {
     mockFetch();
+    const user = userEvent.setup();
 
     render(<App />);
 
-    expect(await screen.findByRole('heading', { name: '快速记录' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '投资总览' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '快速记录' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '快速记录' }));
+
+    expect(await screen.findByRole('heading', { name: '快速记录', level: 1 })).toBeInTheDocument();
+    expect(screen.getByLabelText('快速记录对象')).toBeInTheDocument();
+    expect(screen.getByLabelText('快速记录指挥区')).toHaveClass('commandPanel');
+  });
+
+  it('keeps quick-record operation details in tooltips instead of visible explanatory copy', async () => {
+    mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '快速记录' }));
+
+    expect(await screen.findByRole('heading', { name: '快速记录', level: 1 })).toBeInTheDocument();
     expect(screen.queryByText('低频动作不要混进日常记录')).not.toBeInTheDocument();
     expect(screen.queryByText('选对象 · 记金额 · 保存')).not.toBeInTheDocument();
     expect(screen.queryByText('先选记录对象，再选择记录动作；买入、估值和卖出/赎回会写入当前产品，入金和出金只写入账户。')).not.toBeInTheDocument();
@@ -368,6 +395,42 @@ describe('App shell', () => {
     expect(screen.getByText('账户现金流')).toBeInTheDocument();
     expect(screen.getByText('deposit-fund · 入金')).toBeInTheDocument();
     expect(screen.getByText('withdraw-fund · 出金')).toBeInTheDocument();
+  });
+
+  it('keeps product record actions in a single compact row without repeating product ids', async () => {
+    mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '记录明细' }));
+
+    const productCard = await screen.findByLabelText('产品 易方达沪深300ETF联接');
+    const actionRow = within(productCard).getByLabelText('易方达沪深300ETF联接 记录入口');
+    expect(actionRow).toHaveClass('compactActionRow', 'singleLineActionRow');
+    expect(within(actionRow).getByText('查看')).toBeInTheDocument();
+    expect(within(actionRow).getByRole('button', { name: '买入' })).toBeInTheDocument();
+    expect(within(actionRow).getByRole('button', { name: '卖出' })).toBeInTheDocument();
+    expect(within(actionRow).getByRole('button', { name: '估值' })).toBeInTheDocument();
+    expect(within(actionRow).getByText('查看')).not.toHaveTextContent('fund-001');
+    expect(within(actionRow).getByText('查看')).not.toHaveTextContent('易方达');
+  });
+
+  it('shows archived products in record details without new operation actions', async () => {
+    mockFetch({
+      products: [
+        { id: 'archived-fund', accountId: 'fund-account', name: '存档基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open', archived: true }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '记录明细' }));
+
+    const productCard = await screen.findByLabelText('产品 存档基金');
+    expect(productCard).toHaveTextContent('已存档排后');
+    expect(within(productCard).queryByRole('button', { name: '买入' })).not.toBeInTheDocument();
+    expect(within(productCard).queryByRole('button', { name: '卖出' })).not.toBeInTheDocument();
+    expect(within(productCard).queryByRole('button', { name: '估值' })).not.toBeInTheDocument();
   });
 
   it('only shows account cash flows for the selected product account', async () => {
@@ -2323,6 +2386,59 @@ describe('App shell', () => {
     expect(screen.getAllByText('2026-06-18 7.18 CNY').length).toBeGreaterThan(0);
   });
 
+  it('shows a top data-source selector for requested stock indices and filters cache visibility', async () => {
+    mockFetch({
+      baselineDataPoints: [
+        { id: 'SSE50_CLOSE:2026-06-18', kind: 'SSE50_CLOSE', value: 2650, date: '2026-06-18', source: 'fixture', currency: 'CNY' },
+        { id: 'CSI300_CLOSE:2026-06-18', kind: 'CSI300_CLOSE', value: 3977.55, date: '2026-06-18', source: 'fixture', currency: 'CNY' },
+        { id: 'SP500_CLOSE:2026-06-18', kind: 'SP500_CLOSE', value: 5200, date: '2026-06-18', source: 'fixture', currency: 'USD' },
+        { id: 'NASDAQ100_CLOSE:2026-06-18', kind: 'NASDAQ100_CLOSE', value: 18000, date: '2026-06-18', source: 'fixture', currency: 'USD' },
+        { id: 'USD_CNY:2026-06-18', kind: 'USD_CNY', value: 7.18, date: '2026-06-18', source: 'fixture', currency: 'CNY' }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '数据源' }));
+
+    expect(await screen.findByLabelText('数据源筛选')).toHaveValue('all');
+    expect(screen.getByRole('option', { name: '上证50' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '沪深300' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '标普500' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '纳斯达克100' })).toBeInTheDocument();
+    expect(screen.getByLabelText('缓存时序趋势')).toHaveClass('sourceTrendPanel', 'primarySourceTrendPanel');
+    expect(screen.getByLabelText('数据源工作区').firstElementChild).toBe(screen.getByLabelText('缓存时序趋势'));
+    expect(screen.getByText('上证50收盘点位 · 1 个缓存点 · 2026-06-18 -> 2026-06-18')).toBeInTheDocument();
+    expect(screen.getByText('纳斯达克100收盘点位 · 1 个缓存点 · 2026-06-18 -> 2026-06-18')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('数据源筛选'), 'NASDAQ100_CLOSE');
+    expect(screen.getByText('纳斯达克100收盘点位 · 1 个缓存点 · 2026-06-18 -> 2026-06-18')).toBeInTheDocument();
+    expect(screen.queryByText('上证50收盘点位 · 1 个缓存点 · 2026-06-18 -> 2026-06-18')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('基准数据缓存')).toHaveTextContent('纳斯达克100收盘点位');
+  });
+
+  it('refreshes only the selected data source when a specific source is selected', async () => {
+    const fetchMock = mockFetch({
+      baselineDataPoints: [
+        { id: 'NASDAQ100_CLOSE:2026-06-18', kind: 'NASDAQ100_CLOSE', value: 18000, date: '2026-06-18', source: 'fixture', currency: 'USD' }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '数据源' }));
+    await user.selectOptions(screen.getByLabelText('数据源筛选'), 'NASDAQ100_CLOSE');
+    await user.click(screen.getByRole('button', { name: '刷新真实 Provider' }));
+
+    expect(await screen.findByText('Provider 已刷新：新增 3，跳过 0')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/providers/refresh',
+      expect.objectContaining({
+        body: JSON.stringify({ kinds: ['NASDAQ100_CLOSE'], dates: [testTodayIsoDate()] })
+      })
+    );
+  });
+
   it('presents data sources as a cache/provider workbench with status lanes', async () => {
     mockFetch({
       baselineDataPoints: [
@@ -2816,8 +2932,8 @@ describe('App shell', () => {
     const today = testTodayIsoDate();
     const fetchMock = mockFetch({
       products: [
-        { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', currency: 'CNY', status: 'open' },
-        { id: 'stock-001', accountId: 'broker', name: '贵州茅台', currency: 'CNY', status: 'open' }
+        { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+        { id: 'stock-001', accountId: 'broker', name: '贵州茅台', kind: 'stock', currency: 'CNY', status: 'open', code: '600519', market: 'SSE', valuationSource: 'auto' }
       ],
       recurringPlans: [
         {
@@ -2866,6 +2982,13 @@ describe('App shell', () => {
       })
     );
     await user.selectOptions(screen.getByLabelText('定投产品'), 'stock-001');
+    expect(screen.getByLabelText('定投产品名称')).toHaveValue('贵州茅台');
+    expect(screen.getByLabelText('定投产品代码')).toHaveValue('600519');
+    expect(screen.getByLabelText('定投产品归属账户')).toHaveValue('华泰证券');
+    expect(screen.getByLabelText('定投产品类型')).toHaveValue('股票');
+    expect(screen.getByLabelText('定投产品市场/渠道')).toHaveValue('SSE');
+    expect(screen.getByLabelText('定投产品估值方式')).toHaveValue('自动估值');
+    expect(screen.getByLabelText('定投产品名称')).toHaveAttribute('readonly');
     await user.clear(screen.getByLabelText('定投金额'));
     await user.type(screen.getByLabelText('定投金额'), '1500');
     await user.selectOptions(screen.getByLabelText('定投频率'), 'monthly');
@@ -3301,15 +3424,23 @@ describe('App shell', () => {
   it('lets quick-record users choose the target product and saves that product/account', async () => {
     const fetchMock = mockFetch({
       products: [
-        { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', currency: 'CNY', status: 'open' },
-        { id: 'stock-001', accountId: 'broker', name: '贵州茅台', currency: 'CNY', status: 'open' }
+        { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+        { id: 'stock-001', accountId: 'broker', name: '贵州茅台', kind: 'stock', currency: 'CNY', status: 'open', code: '600519', market: 'SSE', valuationSource: 'auto', feeRule: 'custom_rate', feeRate: 0.00025 }
       ]
     });
     const user = userEvent.setup();
 
     render(<App />);
     await user.selectOptions(await screen.findByLabelText('产品'), 'stock-001');
-    expect(screen.getByDisplayValue('broker')).toBeInTheDocument();
+    expect(screen.getByLabelText('快速记录产品名称')).toHaveValue('贵州茅台');
+    expect(screen.getByLabelText('快速记录产品代码')).toHaveValue('600519');
+    expect(screen.getByLabelText('快速记录产品归属账户')).toHaveValue('华泰证券');
+    expect(screen.getByLabelText('快速记录产品类型')).toHaveValue('股票');
+    expect(screen.getByLabelText('快速记录产品市场/渠道')).toHaveValue('SSE');
+    expect(screen.getByLabelText('快速记录产品估值方式')).toHaveValue('自动估值');
+    expect(screen.getByLabelText('快速记录产品手续费规则')).toHaveValue('自定义费率 0.025%');
+    expect(screen.getByLabelText('快速记录产品名称')).toHaveAttribute('readonly');
+    expect(screen.queryByLabelText('新产品名称')).not.toBeInTheDocument();
     await user.clear(screen.getByLabelText('金额'));
     await user.type(screen.getByLabelText('金额'), '3000');
     await user.click(screen.getByRole('button', { name: '保存记录' }));
@@ -3483,8 +3614,11 @@ describe('App shell', () => {
     expect(await screen.findByRole('button', { name: '新建产品' })).toHaveAttribute('title', '没有可选产品，请先在这里新建产品再保存记录。');
     await user.clear(screen.getByLabelText('新产品名称'));
     await user.type(screen.getByLabelText('新产品名称'), 'tesla-us');
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), 'TSLA');
     await user.selectOptions(screen.getByLabelText('归属账户'), 'broker');
     await user.selectOptions(screen.getByLabelText('新产品类型'), 'stock');
+    await user.selectOptions(screen.getByLabelText('新产品市场/渠道'), 'NASDAQ');
     await user.selectOptions(screen.getByLabelText('新产品币种'), 'USD');
     await user.clear(screen.getByLabelText('金额'));
     await user.type(screen.getByLabelText('金额'), '5000');
@@ -3536,6 +3670,8 @@ describe('App shell', () => {
 
     render(<App />);
     await user.selectOptions(await screen.findByLabelText('归属账户'), 'usd-account');
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), 'QQQ');
 
     expect(screen.getByLabelText('新产品币种')).toHaveValue('USD');
     await user.click(screen.getByRole('button', { name: '保存记录' }));
@@ -3589,6 +3725,8 @@ describe('App shell', () => {
     await user.selectOptions(await screen.findByLabelText('产品'), '__new_product__');
     await user.clear(screen.getByLabelText('新产品名称'));
     await user.type(screen.getByLabelText('新产品名称'), 'new-etf');
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), '510300');
     await user.click(screen.getByRole('button', { name: '保存记录' }));
 
     expect(await screen.findByText('记录已保存')).toBeInTheDocument();
@@ -3612,6 +3750,7 @@ describe('App shell', () => {
 
     render(<App />);
     expect(await screen.findByLabelText('新产品名称')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('新产品代码'), '510300');
     await user.click(await screen.findByRole('button', { name: '保存记录' }));
 
     expect(await screen.findByText('记录已保存')).toBeInTheDocument();
@@ -3659,6 +3798,7 @@ describe('App shell', () => {
     const user = userEvent.setup();
 
     render(<App />);
+    await user.type(await screen.findByLabelText('新产品代码'), '510300');
     await user.click(await screen.findByRole('button', { name: '保存记录' }));
 
     expect(await screen.findByText('产品创建失败')).toBeInTheDocument();
@@ -4002,6 +4142,79 @@ describe('App shell', () => {
     );
   });
 
+  it('treats a blank custom quick-record fee as a zero fee override', async () => {
+    mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.selectOptions(await screen.findByLabelText('手续费规则'), 'custom_rate');
+
+    expect(screen.getByLabelText('本次自定义费率（%）')).toHaveValue('');
+    expect(await screen.findByText('净投入 ¥1,000.00')).toBeInTheDocument();
+  });
+
+  it('defaults quick-record fees from product override before account defaults', async () => {
+    mockFetch({
+      accounts: [{ id: 'platform', name: '自定义平台', type: 'fund_platform', baseCurrency: 'CNY', defaultFeeRule: 'brokerage_0.03%' }],
+      products: [
+        { id: 'account-fee-fund', accountId: 'platform', name: '账户费率基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+        { id: 'product-fee-fund', accountId: 'platform', name: '产品费率基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open', feeRule: 'manual_net' }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '快速记录' }));
+
+    await screen.findByRole('heading', { name: '快速记录', level: 1 });
+    await user.selectOptions(screen.getByTestId('quick-product-select'), 'account-fee-fund');
+    expect(screen.getByLabelText('手续费规则')).toHaveValue('brokerage_0.03%');
+
+    await user.selectOptions(screen.getByTestId('quick-product-select'), 'product-fee-fund');
+    expect(screen.getByLabelText('手续费规则')).toHaveValue('manual_net');
+  });
+
+  it('uses separate account fund and stock custom rates as quick-record fee defaults', async () => {
+    const fetchMock = mockFetch({
+      accounts: [
+        {
+          id: 'broker',
+          name: '证券账户',
+          type: 'brokerage',
+          baseCurrency: 'CNY',
+          defaultFundFeeRule: 'custom_rate',
+          defaultFundFeeRate: 0.0015,
+          defaultStockFeeRule: 'custom_rate',
+          defaultStockFeeRate: 0.00025
+        }
+      ],
+      products: [
+        { id: 'fund-product', accountId: 'broker', name: '券商基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+        { id: 'stock-product', accountId: 'broker', name: '券商股票', kind: 'stock', currency: 'CNY', status: 'open' }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '快速记录' }));
+    await screen.findByRole('heading', { name: '快速记录', level: 1 });
+    await user.selectOptions(screen.getByTestId('quick-product-select'), 'fund-product');
+    expect(screen.getByLabelText('手续费规则')).toHaveValue('custom_rate');
+    expect(screen.getByLabelText('本次自定义费率（%）')).toHaveValue('0.15');
+
+    await user.selectOptions(screen.getByTestId('quick-product-select'), 'stock-product');
+    expect(screen.getByLabelText('本次自定义费率（%）')).toHaveValue('0.025');
+    await user.clear(screen.getByLabelText('本次自定义费率（%）'));
+    await user.type(screen.getByLabelText('本次自定义费率（%）'), '0.03');
+    await user.clear(screen.getByLabelText('金额'));
+    await user.type(screen.getByLabelText('金额'), '1000');
+    await user.click(screen.getByRole('button', { name: '保存记录' }));
+
+    expect(await screen.findByText('记录已保存')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/ledger-events', expect.objectContaining({ body: expect.stringContaining('"feeRate":0.0003') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/ledger-events', expect.objectContaining({ body: expect.stringContaining('"feeAmount":0.3') }));
+  });
+
   it('preserves manual net fee rule when switching quick-record product context', async () => {
     const fetchMock = mockFetch({
       products: [
@@ -4025,6 +4238,18 @@ describe('App shell', () => {
       '/api/ledger-events',
       expect.objectContaining({
         body: expect.stringContaining('"feeRule":"manual_net"')
+      })
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/ledger-events',
+      expect.objectContaining({
+        body: expect.stringContaining('"feeAmount":0')
+      })
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/ledger-events',
+      expect.objectContaining({
+        body: expect.stringContaining('"grossAmount":2000')
       })
     );
     expect(fetchMock).toHaveBeenCalledWith(
@@ -4660,7 +4885,6 @@ describe('App shell', () => {
     await user.clear(screen.getByLabelText('期初份额/数量'));
     await user.type(screen.getByLabelText('期初份额/数量'), '100');
     await user.type(screen.getByLabelText('期初单位净值'), '1.2345');
-    await user.clear(screen.getByLabelText('当前市值'));
     await user.clear(screen.getByLabelText('历史成本'));
     await user.type(screen.getByLabelText('历史成本'), '120');
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
@@ -4728,7 +4952,7 @@ describe('App shell', () => {
     await fillOpeningPositionRequiredInputs(user);
 
     expect(screen.getByRole('button', { name: '我只有当前市值' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByLabelText('历史成本')).toHaveValue('');
+    expect(screen.queryByLabelText('历史成本')).not.toBeInTheDocument();
     expect(screen.getByText('只知道当前市值：历史成本已留空，本次导入将标记 market_value_only。')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
@@ -4797,6 +5021,101 @@ describe('App shell', () => {
     expect(screen.getByText('已清仓收益：填写到账金额和成本即可纳入历史收益。')).toBeInTheDocument();
   });
 
+  it('uses compact tooltip-only onboarding scenarios and only shows modules for the selected scenario', async () => {
+    mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+
+    const scenarioRow = await screen.findByLabelText('建账场景选择');
+    expect(scenarioRow).toHaveClass('scenarioButtonRow');
+    expect(within(scenarioRow).getAllByRole('button')).toHaveLength(4);
+    expect(within(scenarioRow).getByRole('button', { name: '我已经持有产品' })).toHaveAttribute('title', expect.stringContaining('份额、市值、历史成本'));
+    expect(screen.queryByText('按建账日登记份额、市值和可选历史成本，不要求逐笔补历史。')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('账户建账工作区')).toBeInTheDocument();
+    expect(screen.getByLabelText('产品建账工作区')).toBeInTheDocument();
+    expect(screen.getByLabelText('期初持仓工作区')).toBeInTheDocument();
+    expect(screen.queryByLabelText('批量导入工作区')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('已清仓收益工作区')).not.toBeInTheDocument();
+
+    await user.click(within(scenarioRow).getByRole('button', { name: '我要批量导入' }));
+    expect(screen.getByLabelText('账户建账工作区')).toBeInTheDocument();
+    expect(screen.getByLabelText('批量导入工作区')).toBeInTheDocument();
+    expect(screen.queryByLabelText('产品建账工作区')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('期初持仓工作区')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('已清仓收益工作区')).not.toBeInTheDocument();
+
+    await user.click(within(scenarioRow).getByRole('button', { name: '我要补已清仓收益' }));
+    expect(screen.getByLabelText('账户建账工作区')).toBeInTheDocument();
+    expect(screen.getByLabelText('已清仓收益工作区')).toBeInTheDocument();
+    expect(screen.queryByLabelText('产品建账工作区')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('期初持仓工作区')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('批量导入工作区')).not.toBeInTheDocument();
+  });
+
+  it('makes market-value-only onboarding truly value-only and explains the difference', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.click(screen.getByRole('button', { name: '我只有当前市值' }));
+
+    expect(screen.getByRole('button', { name: '我只有当前市值' })).toHaveAttribute('title', expect.stringContaining('不知道份额和历史成本'));
+    expect(screen.queryByLabelText('期初份额/数量')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('期初单位净值')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('历史成本')).not.toBeInTheDocument();
+    await user.clear(screen.getByLabelText('当前市值'));
+    await user.type(screen.getByLabelText('当前市值'), '3000');
+    await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
+
+    expect(await screen.findByText('期初持仓已导入')).toBeInTheDocument();
+    const request = fetchMock.mock.calls.find(([url]) => url === '/api/onboarding/opening-positions');
+    expect(request?.[1]?.body).toContain('"dataQuality":"market_value_only"');
+    expect(request?.[1]?.body).not.toContain('"quantity"');
+    expect(request?.[1]?.body).not.toContain('"costBasis"');
+  });
+
+  it('auto-calculates and locks the third opening-position quantity value', async () => {
+    mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+
+    await user.clear(screen.getByLabelText('当前市值'));
+    await user.clear(screen.getByLabelText('期初份额/数量'));
+    await user.clear(screen.getByLabelText('期初单位净值'));
+    await user.type(screen.getByLabelText('期初份额/数量'), '100');
+    await user.type(screen.getByLabelText('期初单位净值'), '2.5');
+    expect(screen.getByLabelText('当前市值')).toHaveValue('250');
+    expect(screen.getByLabelText('当前市值')).toHaveAttribute('readonly');
+
+    await user.clear(screen.getByLabelText('期初份额/数量'));
+    await user.clear(screen.getByLabelText('期初单位净值'));
+    await user.clear(screen.getByLabelText('当前市值'));
+    await user.type(screen.getByLabelText('期初份额/数量'), '100');
+    await user.type(screen.getByLabelText('当前市值'), '300');
+    expect(screen.getByLabelText('期初单位净值')).toHaveValue('3');
+    expect(screen.getByLabelText('期初单位净值')).toHaveAttribute('readonly');
+  });
+
+  it('defaults onboarding new-product valuation modes to automatic when the product type supports codes', async () => {
+    mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+
+    expect(screen.getByLabelText('新产品估值方式')).toHaveValue('auto');
+    expect(screen.getByLabelText('期初产品估值方式')).toHaveValue('auto');
+    await user.selectOptions(screen.getByLabelText('新产品类型'), 'bank_wealth');
+    expect(screen.getByLabelText('新产品估值方式')).toHaveValue('manual');
+    await user.selectOptions(screen.getByLabelText('新产品类型'), 'stock');
+    expect(screen.getByLabelText('新产品估值方式')).toHaveValue('auto');
+  });
+
   it('presents initialization import as an onboarding workbench with scenario and safety status', async () => {
     mockFetch({ backups: [] });
     const user = userEvent.setup();
@@ -4818,7 +5137,7 @@ describe('App shell', () => {
     expect(screen.getByText('尚无备份')).toBeInTheDocument();
     expect(screen.getByLabelText('初始化导入工作区')).toHaveClass('onboardingWorkbench');
     expect(screen.getByLabelText('期初持仓工作区')).toHaveClass('openingWorkbenchPanel');
-    expect(screen.getByLabelText('批量导入工作区')).toHaveClass('batchImportPanel');
+    expect(screen.queryByLabelText('批量导入工作区')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '我要批量导入' }));
     expect(screen.getByText('场景 批量导入')).toBeInTheDocument();
@@ -4832,6 +5151,1051 @@ describe('App shell', () => {
     await user.click(screen.getByRole('button', { name: '预览批量导入' }));
     expect(await screen.findByText('批量预览 1')).toBeInTheDocument();
     expect(screen.getByText('可提交')).toBeInTheDocument();
+  });
+
+  it('separates account and product operations into dedicated navigation pages', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '账户管理' }));
+
+    expect(await screen.findByRole('heading', { name: '账户管理' })).toBeInTheDocument();
+    expect(screen.getByText('账户是持仓、现金流和产品币种校验的归属位置。')).toBeInTheDocument();
+    expect(screen.getByText('天天基金 · 基金平台 · CNY')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '去初始化导入' })).toBeInTheDocument();
+
+    await user.clear(screen.getByLabelText('账户名称'));
+    await user.type(screen.getByLabelText('账户名称'), '美元券商账户');
+    await user.selectOptions(screen.getByLabelText('账户类型'), 'brokerage');
+    await user.selectOptions(screen.getByLabelText('账户币种'), 'USD');
+    await user.click(screen.getByRole('button', { name: '创建账户' }));
+
+    expect(await screen.findByText('账户已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/accounts',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.stringContaining('"baseCurrency":"USD"')
+      })
+    );
+
+    await user.click(screen.getAllByRole('button', { name: '查看产品' })[0]!);
+    expect(await screen.findByRole('heading', { name: '产品管理' })).toBeInTheDocument();
+    expect(screen.getByText('产品挂在账户下，期初导入和日常记录都会按产品归集收益。')).toBeInTheDocument();
+    expect(screen.getByLabelText('选中产品操作')).toHaveTextContent('易方达沪深300ETF联接 · 场外基金 · CNY · 持有中');
+    expect(screen.getByRole('button', { name: '导入新持仓' })).toHaveClass('managementActionButton');
+    expect(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '查看明细' })).toHaveClass('managementActionButton');
+
+    await user.click(screen.getByRole('button', { name: '导入新持仓' }));
+    expect(await screen.findByRole('heading', { name: '初始化导入' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '产品管理' }));
+
+    await user.clear(screen.getByLabelText('产品名称'));
+    await user.type(screen.getByLabelText('产品名称'), '纳斯达克基金');
+    await user.clear(screen.getByLabelText('产品代码'));
+    await user.type(screen.getByLabelText('产品代码'), '513100');
+    await user.selectOptions(screen.getByLabelText('归属账户'), '美元券商账户');
+    await user.selectOptions(screen.getByLabelText('产品类型'), 'exchange_traded_fund');
+    await user.selectOptions(screen.getByLabelText('交易市场/渠道'), 'NASDAQ');
+    await user.selectOptions(screen.getByLabelText('产品手续费规则'), 'manual_net');
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+
+    expect(await screen.findByText('产品已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/products',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.stringContaining('"accountId":"美元券商账户"')
+      })
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/products',
+      expect.objectContaining({
+        body: expect.stringContaining('"code":"513100"')
+      })
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/products',
+      expect.objectContaining({
+        body: expect.stringContaining('"feeRule":"manual_net"')
+      })
+    );
+  });
+
+  it('deletes unused products and archives products with records from product management', async () => {
+    const fetchMock = mockFetch({
+      products: [
+        { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+        { id: 'unused-fund', accountId: 'fund-account', name: '误建基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+        { id: 'archived-fund', accountId: 'fund-account', name: '已存档基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open', archived: true },
+        { id: 'closed-fund', accountId: 'fund-account', name: '已赎回短债基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'closed' }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    const productSelect = await screen.findByLabelText('产品选择');
+    const productNames = within(productSelect).getAllByRole('option').map((node) => node.textContent?.split(' · ')[0]);
+    expect(productNames).toEqual(['易方达沪深300ETF联接', '误建基金', '已赎回短债基金', '已存档基金']);
+    await user.selectOptions(productSelect, 'unused-fund');
+    await user.click(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '删除产品' }));
+    expect(await screen.findByText('产品已删除')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products/unused-fund', expect.objectContaining({ method: 'DELETE' }));
+    expect(within(screen.getByLabelText('产品选择')).queryByRole('option', { name: /误建基金/ })).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('产品选择'), 'fund-001');
+    await user.click(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '存档产品' }));
+    expect(await screen.findByText('产品已存档')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products/fund-001/archive', expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"archived":true') }));
+    expect(screen.getByLabelText('选中产品操作')).toHaveTextContent('已存档');
+
+    await user.click(screen.getByRole('button', { name: '投资总览' }));
+    expect(await screen.findByLabelText('新产品名称')).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '易方达沪深300ETF联接' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '已存档基金' })).not.toBeInTheDocument();
+  });
+
+  it('lists products under the selected account on product management', async () => {
+    mockFetch({
+      accounts: [
+        { id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' },
+        { id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' }
+      ],
+      products: [
+        { id: 'fund-001', accountId: 'fund-account', name: '天天基金产品', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+        { id: 'broker-stock', accountId: 'broker', name: '券商股票', kind: 'stock', currency: 'CNY', status: 'open' },
+        { id: 'broker-archived', accountId: 'broker', name: '券商存档产品', kind: 'stock', currency: 'CNY', status: 'open', archived: true }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    expect(await screen.findByLabelText('产品管理账户')).toHaveValue('fund-account');
+    expect(screen.getByLabelText('产品选择')).toHaveTextContent('天天基金产品');
+    expect(screen.getByLabelText('产品选择')).not.toHaveTextContent('券商股票');
+
+    await user.selectOptions(screen.getByLabelText('产品管理账户'), 'broker');
+    expect(screen.getByLabelText('产品选择')).toHaveTextContent('券商股票');
+    expect(screen.getByLabelText('产品选择')).toHaveTextContent('券商存档产品');
+    expect(screen.getByLabelText('产品选择')).not.toHaveTextContent('天天基金产品');
+    const productNames = within(screen.getByLabelText('产品选择')).getAllByRole('option').map((node) => node.textContent?.split(' · ')[0]);
+    expect(productNames).toEqual(['券商股票', '券商存档产品']);
+  });
+
+  it('shows selected product actions and a market-value plus unit-value timeline', async () => {
+    const fetchMock = mockFetch({
+      products: [
+        { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+        { id: 'broker-stock', accountId: 'broker', name: '券商股票', kind: 'stock', currency: 'CNY', status: 'open' }
+      ],
+      productEventsByProduct: {
+        'fund-001': [
+          {
+            id: 'early-sell',
+            date: '2026-06-16',
+            type: 'sell',
+            accountId: 'fund-account',
+            productId: 'fund-001',
+            currency: 'CNY',
+            amount: 10,
+            quantity: 10
+          },
+          {
+            id: 'early-buy',
+            date: '2026-06-17',
+            type: 'buy',
+            accountId: 'fund-account',
+            productId: 'fund-001',
+            currency: 'CNY',
+            amount: 50,
+            quantity: 50
+          },
+          {
+            id: 'open-fund',
+            date: '2026-06-18',
+            type: 'opening_position',
+            accountId: 'fund-account',
+            productId: 'fund-001',
+            currency: 'CNY',
+            quantity: 1000,
+            marketValue: 1000,
+            costBasis: 900
+          },
+          {
+            id: 'same-day-buy-without-quantity',
+            date: '2026-06-19',
+            type: 'buy',
+            accountId: 'fund-account',
+            productId: 'fund-001',
+            currency: 'CNY',
+            amount: 100
+          },
+          {
+            id: 'partial-redeem',
+            date: '2026-06-19',
+            type: 'redeem',
+            accountId: 'fund-account',
+            productId: 'fund-001',
+            currency: 'CNY',
+            amount: 240,
+            quantity: 200
+          },
+          {
+            id: 'auto-valuation',
+            date: '2026-06-20',
+            type: 'valuation',
+            accountId: 'fund-account',
+            productId: 'fund-001',
+            currency: 'CNY',
+            marketValue: 1250
+          }
+        ],
+        'broker-stock': [
+          {
+            id: 'open-stock',
+            date: '2026-06-19',
+            type: 'opening_position',
+            accountId: 'broker',
+            productId: 'broker-stock',
+            currency: 'CNY',
+            quantity: 10,
+            marketValue: 3000,
+            costBasis: 2800
+          }
+        ]
+      }
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    expect(await screen.findByLabelText('产品选择')).toHaveValue('fund-001');
+    expect(fetchMock).toHaveBeenCalledWith('/api/products/fund-001/ledger-events', expect.objectContaining({ method: 'GET' }));
+    expect(screen.getByLabelText('选中产品操作')).toHaveTextContent('易方达沪深300ETF联接 · 场外基金 · CNY · 持有中');
+    expect(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '记录买入' })).toBeInTheDocument();
+    expect(await screen.findByLabelText('产品总市值与单位净值时序图')).toBeInTheDocument();
+    expect(await screen.findByText('当前点 2026-06-20 · 总市值 ¥1,250.00 · 单位净值 1.5625')).toBeInTheDocument();
+    fireEvent.mouseEnter(screen.getByLabelText('2026-06-18 总市值点'));
+    expect(screen.getByText('当前点 2026-06-18 · 总市值 ¥1,000.00 · 单位净值 1.0000')).toBeInTheDocument();
+    fireEvent.focus(screen.getByLabelText('2026-06-20 总市值点'));
+    expect(screen.getByText('当前点 2026-06-20 · 总市值 ¥1,250.00 · 单位净值 1.5625')).toBeInTheDocument();
+    fireEvent.focus(screen.getByLabelText('2026-06-20 单位净值点'));
+    expect(screen.getByText('当前点 2026-06-20 · 总市值 ¥1,250.00 · 单位净值 1.5625')).toBeInTheDocument();
+    fireEvent.mouseEnter(screen.getByLabelText('2026-06-18 单位净值点'));
+    expect(screen.getByText('当前点 2026-06-18 · 总市值 ¥1,000.00 · 单位净值 1.0000')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('产品管理账户'), 'broker');
+    expect(screen.getByLabelText('产品选择')).toHaveValue('broker-stock');
+    expect(fetchMock).toHaveBeenCalledWith('/api/products/broker-stock/ledger-events', expect.objectContaining({ method: 'GET' }));
+    expect(screen.getByLabelText('选中产品操作')).toHaveTextContent('券商股票 · 股票 · CNY · 持有中');
+  });
+
+  it('keeps the product valuation timeline empty when product events fail to load', async () => {
+    mockFetch({ productEventsResponse: Promise.resolve(response({ error: 'failed' }, 500)) });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    expect(await screen.findByLabelText('产品选择')).toHaveValue('fund-001');
+    expect(await screen.findByText('暂无估值时序')).toBeInTheDocument();
+  });
+
+  it('shows market-value-only product timelines when quantity is unavailable', async () => {
+    mockFetch({
+      productEventsByProduct: {
+        'fund-001': [
+          {
+            id: 'wealth-value',
+            date: '2026-06-18',
+            type: 'opening_position',
+            accountId: 'fund-account',
+            productId: 'fund-001',
+            currency: 'CNY',
+            marketValue: 5000,
+            costBasis: 5000
+          }
+        ]
+      }
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    expect(await screen.findByText('当前点 2026-06-18 · 总市值 ¥5,000.00 · 单位净值 -')).toBeInTheDocument();
+    expect(screen.queryByLabelText('2026-06-18 单位净值点')).not.toBeInTheDocument();
+  });
+
+  it('uses an empty valuation timeline when the product events response omits events', async () => {
+    mockFetch({ productEventsResponse: Promise.resolve(response({})) });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    expect(await screen.findByText('暂无估值时序')).toBeInTheDocument();
+  });
+
+  it('ignores delayed failed product event loads after leaving product management', async () => {
+    let resolveProductEvents!: (response: Response) => void;
+    const productEventsResponse = new Promise<Response>((resolve) => {
+      resolveProductEvents = resolve;
+    });
+    mockFetch({ productEventsResponse });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+    await screen.findByLabelText('产品选择');
+    await user.click(screen.getByRole('button', { name: '投资总览' }));
+    resolveProductEvents(response({ error: 'failed' }, 500));
+    await productEventsResponse;
+
+    expect(await screen.findByRole('heading', { name: '投资总览' })).toBeInTheDocument();
+  });
+
+  it('ignores delayed successful product event loads after leaving product management', async () => {
+    let resolveProductEvents!: (response: Response) => void;
+    const productEventsResponse = new Promise<Response>((resolve) => {
+      resolveProductEvents = resolve;
+    });
+    mockFetch({ productEventsResponse });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+    await screen.findByLabelText('产品选择');
+    await user.click(screen.getByRole('button', { name: '投资总览' }));
+    resolveProductEvents(response({ events: [{ id: 'late-value', date: '2026-06-18', type: 'valuation', accountId: 'fund-account', productId: 'fund-001', currency: 'CNY', marketValue: 1000 }] }));
+    await productEventsResponse;
+
+    expect(await screen.findByRole('heading', { name: '投资总览' })).toBeInTheDocument();
+  });
+
+  it('infers unit value when the first quantity event is a buy', async () => {
+    mockFetch({
+      productEventsByProduct: {
+        'fund-001': [
+          {
+            id: 'first-buy',
+            date: '2026-06-18',
+            type: 'buy',
+            accountId: 'fund-account',
+            productId: 'fund-001',
+            currency: 'CNY',
+            amount: 100,
+            quantity: 10,
+            marketValue: 120
+          }
+        ]
+      }
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    expect(await screen.findByText('当前点 2026-06-18 · 总市值 ¥120.00 · 单位净值 12.0000')).toBeInTheDocument();
+  });
+
+  it('shows an empty product list for the selected account without products', async () => {
+    mockFetch({
+      accounts: [
+        { id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' },
+        { id: 'empty-account', name: '空账户', type: 'fund_platform', baseCurrency: 'CNY' }
+      ],
+      products: [
+        { id: 'fund-001', accountId: 'fund-account', name: '天天基金产品', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+    await user.selectOptions(screen.getByLabelText('产品管理账户'), 'empty-account');
+
+    expect(await screen.findByText('当前账户还没有产品')).toBeInTheDocument();
+    expect(screen.queryByLabelText('产品选择')).not.toBeInTheDocument();
+  });
+
+  it('selects the first product-management account after accounts load', async () => {
+    mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    expect(await screen.findByLabelText('产品管理账户')).toHaveValue('fund-account');
+  });
+
+  it('selects the first product-management account when the page opens before accounts finish loading', async () => {
+    mockFetch();
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '产品管理' }));
+
+    expect(await screen.findByLabelText('产品管理账户')).toHaveValue('fund-account');
+  });
+
+  it('opens product management preselected to the account card action', async () => {
+    mockFetch({
+      accounts: [
+        { id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' },
+        { id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' }
+      ],
+      products: [
+        { id: 'fund-001', accountId: 'fund-account', name: '天天基金产品', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+        { id: 'broker-stock', accountId: 'broker', name: '券商股票', kind: 'stock', currency: 'CNY', status: 'open' }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '账户管理' }));
+    await user.click(within(screen.getByText('华泰证券 · 证券账户 · CNY').closest('article')!).getByRole('button', { name: '查看产品' }));
+
+    expect(await screen.findByRole('heading', { name: '产品管理' })).toBeInTheDocument();
+    expect(screen.getByLabelText('产品管理账户')).toHaveValue('broker');
+    expect(screen.getByLabelText('产品选择')).toHaveTextContent('券商股票');
+    expect(screen.getByLabelText('产品选择')).not.toHaveTextContent('天天基金产品');
+  });
+
+  it('shows product delete and archive failure states', async () => {
+    mockFetch({
+      products: [
+        { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' }
+      ],
+      productDeleteError: { error: 'product_has_ledger_records' },
+      productArchiveError: { error: 'failed' }
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    await user.click(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '删除产品' }));
+    expect(await screen.findByText('产品删除失败：已有流水记录的产品不能删除，请改为存档')).toBeInTheDocument();
+    await user.click(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '存档产品' }));
+    expect(await screen.findByText('产品存档失败')).toBeInTheDocument();
+  });
+
+  it('archives products locally when the archive response omits the product payload', async () => {
+    mockFetch({
+      products: [
+        { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' }
+      ],
+      productArchiveOmitsProduct: true
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+    await user.click(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '存档产品' }));
+
+    expect(await screen.findByText('产品已存档')).toBeInTheDocument();
+    expect(screen.getByLabelText('选中产品操作')).toHaveTextContent('已存档');
+  });
+
+  it('captures account fee defaults and blocks automatic product lookup without a code', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '账户管理' }));
+    await user.selectOptions(screen.getByLabelText('账户类型'), 'bank_wealth');
+    expect(screen.getByLabelText('基金默认手续费规则')).toHaveValue('manual_net');
+    await user.selectOptions(screen.getByLabelText('账户类型'), 'cash');
+    expect(screen.getByLabelText('基金默认手续费规则')).toHaveValue('manual_net');
+    await user.selectOptions(screen.getByLabelText('账户类型'), 'fund_platform');
+    await user.selectOptions(screen.getByLabelText('基金默认手续费规则'), 'brokerage_0.03%');
+    await user.click(screen.getByRole('button', { name: '创建账户' }));
+
+    expect(await screen.findByText('账户已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/accounts',
+      expect.objectContaining({
+        body: expect.stringContaining('"defaultFeeRule":"brokerage_0.03%"')
+      })
+    );
+
+    await user.click(screen.getByRole('button', { name: '产品管理' }));
+    await user.selectOptions(screen.getByLabelText('产品类型'), 'cash');
+    expect(screen.getByLabelText('交易市场/渠道')).toHaveValue('MANUAL');
+    await user.selectOptions(screen.getByLabelText('产品类型'), 'off_exchange_fund');
+    expect(screen.getByLabelText('交易市场/渠道')).toHaveValue('CN_FUND');
+    await user.selectOptions(screen.getByLabelText('估值方式'), 'manual');
+    await user.clear(screen.getByLabelText('产品代码'));
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+    expect(await screen.findByText('产品已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.not.stringContaining('"providerSymbol"') }));
+
+    await user.click(screen.getByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('新产品估值方式'), 'auto');
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+    expect(await screen.findByText('请填写产品代码，或改为手动估值')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('新产品类型'), 'bank_wealth');
+    await user.selectOptions(screen.getByLabelText('新产品估值方式'), 'auto');
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+    expect(await screen.findByText('产品已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.not.stringContaining('"providerSymbol"') }));
+
+    await user.click(screen.getByRole('button', { name: '产品管理' }));
+    await user.clear(screen.getByLabelText('产品代码'));
+    await user.selectOptions(screen.getByLabelText('估值方式'), 'auto');
+    const callsBeforeMissingCode = fetchMock.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+
+    expect(await screen.findByText('请填写产品代码，或改为手动估值')).toBeInTheDocument();
+    expect(fetchMock.mock.calls).toHaveLength(callsBeforeMissingCode);
+
+    await user.type(screen.getByLabelText('产品代码'), '510300');
+    await user.selectOptions(screen.getByLabelText('产品手续费规则'), 'custom_rate');
+    await user.type(screen.getByLabelText('产品自定义费率（%）'), '0.2');
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+    expect(await screen.findByText('产品已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"feeRate":0.002') }));
+  });
+
+  it('edits existing accounts with separate fund and stock fee rules', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '账户管理' }));
+    await user.click(screen.getAllByRole('button', { name: '编辑账户' })[0]!);
+
+    await user.clear(screen.getByLabelText('账户名称'));
+    await user.type(screen.getByLabelText('账户名称'), '天天基金账户');
+    await user.selectOptions(screen.getByLabelText('基金默认手续费规则'), 'custom_rate');
+    await user.type(screen.getByLabelText('基金自定义费率（%）'), '0.15');
+    await user.selectOptions(screen.getByLabelText('股票/场内默认手续费规则'), 'custom_rate');
+    await user.type(screen.getByLabelText('股票/场内自定义费率（%）'), '0.025');
+    await user.click(screen.getByRole('button', { name: '保存账户修改' }));
+
+    expect(await screen.findByText('账户已更新')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/accounts/fund-account', expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"defaultFundFeeRate":0.0015') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/accounts/fund-account', expect.objectContaining({ body: expect.stringContaining('"defaultStockFeeRate":0.00025') }));
+  });
+
+  it('persists manual-net fee edits in the account management list', async () => {
+    const fetchMock = mockFetch({
+      accounts: [
+        { id: 'gf-fund', name: '广发基金', type: 'fund_platform', baseCurrency: 'CNY', defaultFundFeeRule: 'fund_channel_0.12%', defaultStockFeeRule: 'brokerage_0.03%' }
+      ],
+      products: []
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '账户管理' }));
+    await user.click(screen.getByRole('button', { name: '编辑账户' }));
+    await user.selectOptions(screen.getByLabelText('基金默认手续费规则'), 'manual_net');
+    await user.selectOptions(screen.getByLabelText('股票/场内默认手续费规则'), 'manual_net');
+    await user.click(screen.getByRole('button', { name: '保存账户修改' }));
+
+    expect(await screen.findByText('账户已更新')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/accounts/gf-fund', expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"defaultFundFeeRule":"manual_net"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/accounts/gf-fund', expect.objectContaining({ body: expect.stringContaining('"defaultStockFeeRule":"manual_net"') }));
+    expect(screen.getByText(/基金费率 手动净额 · 股票费率 手动净额/)).toBeInTheDocument();
+  });
+
+  it('shows account edit guard and update failure states', async () => {
+    mockFetch({ accountError: { error: 'invalid_account', field: 'id' } });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '账户管理' }));
+    await user.click(screen.getByRole('button', { name: '保存账户修改' }));
+    expect(await screen.findByText('请先选择要修改的账户')).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole('button', { name: '编辑账户' })[0]!);
+    await user.click(screen.getByRole('button', { name: '保存账户修改' }));
+    expect(await screen.findByText('账户修改失败：账户名称不能为空或已存在')).toBeInTheDocument();
+  });
+
+  it('updates product metadata defaults from product kind choices', async () => {
+    mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    expect(screen.getByLabelText('交易市场/渠道')).toHaveValue('CN_FUND');
+    expect(screen.getByLabelText('估值方式')).toHaveValue('auto');
+
+    await user.selectOptions(screen.getByLabelText('产品类型'), 'stock');
+    expect(screen.getByLabelText('交易市场/渠道')).toHaveValue('SSE');
+    expect(screen.getByLabelText('估值方式')).toHaveValue('auto');
+
+    await user.selectOptions(screen.getByLabelText('产品类型'), 'bank_wealth');
+    expect(screen.getByLabelText('交易市场/渠道')).toHaveValue('BANK_MANUAL');
+    expect(screen.getByLabelText('估值方式')).toHaveValue('manual');
+
+    await user.selectOptions(screen.getByLabelText('产品类型'), 'cash');
+    expect(screen.getByLabelText('交易市场/渠道')).toHaveValue('MANUAL');
+    expect(screen.getByLabelText('估值方式')).toHaveValue('manual');
+  });
+
+  it('fills product management name and type from code metadata', async () => {
+    const fetchMock = mockFetch({
+      productMetadataByCode: {
+        '600519': {
+          code: '600519',
+          name: '贵州茅台',
+          kind: 'stock',
+          market: 'SSE',
+          valuationSource: 'auto'
+        }
+      }
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    await user.clear(screen.getByLabelText('产品代码'));
+    await user.type(screen.getByLabelText('产品代码'), '600519');
+    await user.click(screen.getByRole('button', { name: '根据代码获取' }));
+
+    expect(await screen.findByText('已根据代码 600519 填入 贵州茅台')).toBeInTheDocument();
+    expect(screen.getByLabelText('产品名称')).toHaveValue('贵州茅台');
+    expect(screen.getByLabelText('产品类型')).toHaveValue('stock');
+    expect(screen.getByLabelText('交易市场/渠道')).toHaveValue('SSE');
+    expect(screen.getByLabelText('估值方式')).toHaveValue('auto');
+
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+
+    expect(await screen.findByText('产品已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/product-metadata?code=600519');
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"name":"贵州茅台"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"kind":"stock"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"providerSymbol":"SSE:600519"') }));
+  });
+
+  it('fills product management bank wealth metadata from China Merchants Bank codes', async () => {
+    const fetchMock = mockFetch({
+      productMetadataByCode: {
+        '8920': {
+          code: '8920',
+          name: '朝朝宝',
+          kind: 'bank_wealth',
+          market: 'BANK_MANUAL',
+          valuationSource: 'manual'
+        }
+      }
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+
+    await user.clear(screen.getByLabelText('产品代码'));
+    await user.type(screen.getByLabelText('产品代码'), '8920');
+    await user.click(screen.getByRole('button', { name: '根据代码获取' }));
+
+    expect(await screen.findByText('已根据代码 8920 填入 朝朝宝')).toBeInTheDocument();
+    expect(screen.getByLabelText('产品名称')).toHaveValue('朝朝宝');
+    expect(screen.getByLabelText('产品类型')).toHaveValue('bank_wealth');
+    expect(screen.getByLabelText('交易市场/渠道')).toHaveValue('BANK_MANUAL');
+    expect(screen.getByLabelText('估值方式')).toHaveValue('manual');
+
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+
+    expect(await screen.findByText('产品已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"name":"朝朝宝"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"kind":"bank_wealth"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"market":"BANK_MANUAL"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.not.stringContaining('"providerSymbol"') }));
+  });
+
+  it('shows product metadata lookup miss and failure states', async () => {
+    const user = userEvent.setup();
+
+    mockFetch();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+    await user.clear(screen.getByLabelText('产品代码'));
+    await user.type(screen.getByLabelText('产品代码'), '999999');
+    await user.click(screen.getByRole('button', { name: '根据代码获取' }));
+    expect(await screen.findByText('未找到该产品代码，请手动填写名称和类型')).toBeInTheDocument();
+
+    cleanup();
+    mockFetch({ productMetadataError: { error: 'metadata_unavailable' } });
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+    await user.clear(screen.getByLabelText('产品代码'));
+    await user.type(screen.getByLabelText('产品代码'), '600519');
+    await user.click(screen.getByRole('button', { name: '根据代码获取' }));
+    expect(await screen.findByText('产品代码查询失败')).toBeInTheDocument();
+  });
+
+  it('fills onboarding new-product metadata from code lookup', async () => {
+    const fetchMock = mockFetch({
+      productMetadataByCode: {
+        '8920': {
+          code: '8920',
+          name: '朝朝宝',
+          kind: 'bank_wealth',
+          market: 'BANK_MANUAL',
+          valuationSource: 'manual'
+        }
+      }
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用产品'), '__new_product__');
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), '999999');
+    await user.click(within(screen.getByLabelText('新产品代码').closest('label')!).getByRole('button', { name: '根据代码获取' }));
+    expect(await screen.findByText('未找到该产品代码，请手动填写名称和类型')).toBeInTheDocument();
+
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), '8920');
+    await user.click(within(screen.getByLabelText('新产品代码').closest('label')!).getByRole('button', { name: '根据代码获取' }));
+
+    expect(await screen.findByText('已根据代码 8920 填入 朝朝宝')).toBeInTheDocument();
+    expect(screen.getByLabelText('新产品名称')).toHaveValue('朝朝宝');
+    expect(screen.getByLabelText('新产品类型')).toHaveValue('bank_wealth');
+    expect(screen.getByLabelText('新产品市场/渠道')).toHaveValue('BANK_MANUAL');
+    expect(screen.getByLabelText('新产品估值方式')).toHaveValue('manual');
+    expect(fetchMock).toHaveBeenCalledWith('/api/product-metadata?code=8920');
+  });
+
+  it('fills opening-position product name and type from code metadata', async () => {
+    const fetchMock = mockFetch({
+      productMetadataByCode: {
+        '510300': {
+          code: '510300',
+          name: '华泰柏瑞沪深300ETF',
+          kind: 'exchange_traded_fund',
+          market: 'SSE',
+          valuationSource: 'auto'
+        }
+      }
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    const openingPanel = screen.getByRole('region', { name: '期初持仓工作区' });
+
+    await user.clear(within(openingPanel).getByLabelText('期初产品代码'));
+    await user.type(within(openingPanel).getByLabelText('期初产品代码'), '510300');
+    await user.click(within(openingPanel).getByRole('button', { name: '根据代码获取' }));
+
+    expect(await screen.findByText('已根据代码 510300 填入 华泰柏瑞沪深300ETF')).toBeInTheDocument();
+    expect(within(openingPanel).getByLabelText('产品名称')).toHaveValue('华泰柏瑞沪深300ETF');
+    expect(within(openingPanel).getByLabelText('期初产品类型')).toHaveValue('exchange_traded_fund');
+    expect(within(openingPanel).getByLabelText('期初产品市场/渠道')).toHaveValue('SSE');
+    expect(within(openingPanel).getByLabelText('期初产品估值方式')).toHaveValue('auto');
+
+    await fillOpeningPositionRequiredInputs(user);
+    await user.click(within(openingPanel).getByRole('button', { name: '导入期初持仓' }));
+
+    expect(await screen.findByText('期初持仓已导入')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/product-metadata?code=510300');
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.stringContaining('"name":"华泰柏瑞沪深300ETF"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.stringContaining('"kind":"exchange_traded_fund"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.stringContaining('"providerSymbol":"SSE:510300"') }));
+  });
+
+  it('fills opening-position bank wealth metadata and imports without quantity', async () => {
+    const fetchMock = mockFetch({
+      productMetadataByCode: {
+        '103554': {
+          code: '103554',
+          name: '招商理财招运添进一个月持有期',
+          kind: 'bank_wealth',
+          market: 'BANK_MANUAL',
+          valuationSource: 'manual'
+        }
+      }
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    const openingPanel = screen.getByRole('region', { name: '期初持仓工作区' });
+
+    await user.clear(within(openingPanel).getByLabelText('期初产品代码'));
+    await user.type(within(openingPanel).getByLabelText('期初产品代码'), '103554');
+    await user.click(within(openingPanel).getByRole('button', { name: '根据代码获取' }));
+
+    expect(await screen.findByText('已根据代码 103554 填入 招商理财招运添进一个月持有期')).toBeInTheDocument();
+    expect(within(openingPanel).getByLabelText('产品名称')).toHaveValue('招商理财招运添进一个月持有期');
+    expect(within(openingPanel).getByLabelText('期初产品类型')).toHaveValue('bank_wealth');
+    expect(within(openingPanel).getByLabelText('期初产品市场/渠道')).toHaveValue('BANK_MANUAL');
+    expect(within(openingPanel).getByLabelText('期初产品估值方式')).toHaveValue('manual');
+    expect(within(openingPanel).queryByLabelText('期初份额/数量')).not.toBeInTheDocument();
+    expect(within(openingPanel).queryByLabelText('期初单位净值')).not.toBeInTheDocument();
+
+    await fillOpeningPositionRequiredInputs(user);
+    await user.click(within(openingPanel).getByRole('button', { name: '导入期初持仓' }));
+
+    expect(await screen.findByText('期初持仓已导入')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.stringContaining('"name":"招商理财招运添进一个月持有期"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.stringContaining('"kind":"bank_wealth"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.not.stringContaining('"quantity"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.not.stringContaining('"providerSymbol"') }));
+  });
+
+  it('shows opening-position product metadata empty-code and invalid-response states', async () => {
+    mockFetch({ productMetadataEmptySuccess: true });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    const openingPanel = screen.getByRole('region', { name: '期初持仓工作区' });
+    const openingCodeLabel = within(openingPanel).getByLabelText('期初产品代码').closest('label')!;
+
+    await user.clear(within(openingPanel).getByLabelText('期初产品代码'));
+    await user.click(within(openingCodeLabel).getByRole('button', { name: '根据代码获取' }));
+    expect(await screen.findByText('请先填写产品代码')).toBeInTheDocument();
+
+    await user.type(within(openingPanel).getByLabelText('期初产品代码'), '510300');
+    await user.click(within(openingCodeLabel).getByRole('button', { name: '根据代码获取' }));
+    expect(await screen.findByText('产品代码查询返回无效')).toBeInTheDocument();
+  });
+
+  it('persists metadata from onboarding product and opening forms', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), '__new_account__');
+
+    await user.selectOptions(screen.getByLabelText('基金默认手续费规则'), 'custom_rate');
+    await user.type(screen.getByLabelText('基金自定义费率（%）'), '0.18');
+    await user.selectOptions(screen.getByLabelText('股票/场内默认手续费规则'), 'custom_rate');
+    await user.type(screen.getByLabelText('股票/场内自定义费率（%）'), '0.025');
+    await user.click(screen.getByRole('button', { name: '创建账户' }));
+    expect(await screen.findByText('账户已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/accounts', expect.objectContaining({ body: expect.stringContaining('"defaultFundFeeRate":0.0018') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/accounts', expect.objectContaining({ body: expect.stringContaining('"defaultStockFeeRate":0.00025') }));
+
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), '159919');
+    await user.selectOptions(screen.getByLabelText('新产品市场/渠道'), 'SZSE');
+    await user.selectOptions(screen.getByLabelText('新产品估值方式'), 'auto');
+    await user.selectOptions(screen.getByLabelText('新产品手续费规则'), 'custom_rate');
+    await user.type(screen.getByLabelText('新产品自定义费率（%）'), '0.16');
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+    expect(await screen.findByText('产品已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"providerSymbol":"SZSE:159919"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"feeRate":0.0016') }));
+
+    await user.clear(screen.getByLabelText('期初产品代码'));
+    await user.type(screen.getByLabelText('期初产品代码'), '110020');
+    await user.selectOptions(screen.getByLabelText('期初产品市场/渠道'), 'CN_FUND');
+    await user.selectOptions(screen.getByLabelText('期初产品估值方式'), 'auto');
+    await user.selectOptions(screen.getByLabelText('期初产品手续费规则'), 'custom_rate');
+    await user.type(screen.getByLabelText('期初产品自定义费率（%）'), '0.14');
+    await fillOpeningPositionRequiredInputs(user);
+    await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
+    expect(await screen.findByText('期初持仓已导入')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.stringContaining('"providerSymbol":"CN_FUND:110020"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.stringContaining('"feeRate":0.0014') }));
+
+    await user.clear(screen.getByLabelText('已清仓产品代码'));
+    await user.type(screen.getByLabelText('已清仓产品代码'), '600519');
+    await user.selectOptions(screen.getByLabelText('已清仓市场/渠道'), 'SSE');
+    await user.selectOptions(screen.getByLabelText('已清仓估值方式'), 'auto');
+    await user.selectOptions(screen.getByLabelText('已清仓手续费规则'), 'custom_rate');
+    await user.type(screen.getByLabelText('已清仓自定义费率（%）'), '0.13');
+    await user.click(screen.getByRole('button', { name: '导入已清仓收益汇总' }));
+    expect(await screen.findByText('已清仓收益汇总已导入')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.stringContaining('"providerSymbol":"SSE:600519"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ body: expect.stringContaining('"feeRate":0.0013') }));
+  });
+
+  it('creates manual-valued onboarding products without provider symbols', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('新产品估值方式'), 'manual');
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+
+    expect(await screen.findByText('产品已创建')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.not.stringContaining('"providerSymbol"') }));
+  });
+
+  it('requires quick-record product code only for automatic valuation products', async () => {
+    const fetchMock = mockFetch({ products: [] });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await screen.findByLabelText('新产品名称');
+    await user.selectOptions(screen.getByLabelText('新产品估值方式'), 'auto');
+    await user.click(screen.getByRole('button', { name: '保存记录' }));
+    expect(await screen.findByText('请填写产品代码，或改为手动估值')).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('新产品代码'), '510300');
+    await user.selectOptions(screen.getByLabelText('新产品手续费规则'), 'manual_net');
+    await user.selectOptions(screen.getByLabelText('新产品手续费规则'), 'custom_rate');
+    await user.type(screen.getByLabelText('新产品自定义费率（%）'), '0.17');
+    await user.click(screen.getByRole('button', { name: '保存记录' }));
+
+    expect(await screen.findByText('记录已保存')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"providerSymbol":"CN_FUND:510300"') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.stringContaining('"feeRate":0.0017') }));
+  });
+
+  it('creates manual-valued quick-record products without provider symbols', async () => {
+    const fetchMock = mockFetch({ products: [] });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.selectOptions(await screen.findByLabelText('新产品估值方式'), 'manual');
+    await user.click(screen.getByRole('button', { name: '保存记录' }));
+
+    expect(await screen.findByText('记录已保存')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ body: expect.not.stringContaining('"providerSymbol"') }));
+  });
+
+  it('orders initialization import as account-first steps without the opening form jumping ahead', async () => {
+    mockFetch({ accounts: [] });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+
+    const accountStep = await screen.findByRole('heading', { name: '第 1 步：账户' });
+    const productStep = screen.getByRole('heading', { name: '第 2 步：产品' });
+    const openingStep = screen.getByRole('heading', { name: '第 3 步：期初持仓' });
+    expect(accountStep.compareDocumentPosition(productStep) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(productStep.compareDocumentPosition(openingStep) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('还没有账户，先在第 1 步创建账户。')).toBeInTheDocument();
+    expect(screen.getByText('账户建立后，再选择产品和导入持仓。')).toBeInTheDocument();
+    expect(screen.getByLabelText('初始化导入工作区')).toHaveClass('onboardingStepWorkbench');
+  });
+
+  it('surfaces account management backend failures', async () => {
+    mockFetch({ accountError: { error: 'invalid_account', field: 'id' } });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '账户管理' }));
+    await user.click(screen.getByRole('button', { name: '创建账户' }));
+
+    expect(await screen.findByText('账户创建失败：账户名称不能为空或已存在')).toBeInTheDocument();
+  });
+
+  it('keeps raw account identifiers visible when management metadata is incomplete', async () => {
+    mockFetch({
+      accounts: [{ id: 'custom-account', name: '火星账户', type: 'custom_account', baseCurrency: 'CNY' }],
+      products: [{ id: 'orphan-product', accountId: 'unknown-account', name: '孤立产品', kind: 'stock', currency: 'CNY', status: 'open' }]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '账户管理' }));
+    expect(await screen.findByText('火星账户 · custom_account · CNY')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '产品管理' }));
+    expect(await screen.findByLabelText('选中产品操作')).toHaveTextContent('孤立产品 · 股票 · CNY · 持有中');
+    expect(screen.getByLabelText('选中产品操作')).toHaveTextContent('归属账户：unknown-account');
+  });
+
+  it('shows management empty states and blocks product creation before accounts exist', async () => {
+    const fetchMock = mockFetch({ accounts: [], products: [] });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '账户管理' }));
+
+    expect(await screen.findByText('还没有账户')).toBeInTheDocument();
+    expect(screen.getByText('先创建账户，再导入期初持仓或创建产品。')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '去初始化导入' }));
+    expect(await screen.findByRole('heading', { name: '初始化导入' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '产品管理' }));
+    expect(await screen.findByText('还没有产品')).toBeInTheDocument();
+    expect(screen.getByText('可以先创建产品，也可以在初始化导入期初持仓时自动创建。')).toBeInTheDocument();
+    expect(screen.getAllByRole('option', { name: '请先创建账户' }).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+
+    expect(await screen.findByText('请先创建账户，再创建产品')).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/products', expect.objectContaining({ method: 'POST' }));
+  });
+
+  it('handles product management validation, backend failures, and record navigation', async () => {
+    const fetchMock = mockFetch({ productError: { error: 'invalid_product', field: 'id' } });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+    await user.clear(screen.getByLabelText('产品代码'));
+    await user.type(screen.getByLabelText('产品代码'), '510300');
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+
+    expect(await screen.findByText('产品创建失败：产品名称不能为空或已存在')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/products', expect.objectContaining({ method: 'POST' }));
+
+    await user.selectOptions(screen.getByLabelText('产品币种'), 'USD');
+    await user.click(screen.getByRole('button', { name: '创建产品' }));
+    expect(await screen.findByText('产品币种必须和归属账户币种一致')).toBeInTheDocument();
+
+    await user.click(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '查看明细' }));
+    expect(await screen.findByRole('heading', { name: '记录明细' })).toBeInTheDocument();
+    expect(await screen.findByText('当前选中：open-fund · 期初持仓')).toBeInTheDocument();
+  });
+
+  it('starts held-product quick records from product management and record details', async () => {
+    mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '产品管理' }));
+    await user.click(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '记录买入' }));
+
+    expect(await screen.findByRole('heading', { name: '快速记录', level: 1 })).toBeInTheDocument();
+    expect(within(screen.getByLabelText('快速记录焦点卡')).getByText('买入')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('快速记录焦点卡')).getByText('易方达沪深300ETF联接')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '产品管理' }));
+    await user.click(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '记录卖出/赎回' }));
+    expect(await screen.findByRole('heading', { name: '快速记录', level: 1 })).toBeInTheDocument();
+    expect(within(screen.getByLabelText('快速记录焦点卡')).getByText('卖出/赎回')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '产品管理' }));
+    await user.click(within(screen.getByLabelText('选中产品操作')).getByRole('button', { name: '登记估值' }));
+    expect(await screen.findByRole('heading', { name: '快速记录', level: 1 })).toBeInTheDocument();
+    expect(within(screen.getByLabelText('快速记录焦点卡')).getByText('估值')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '记录明细' }));
+    await user.click(await screen.findByRole('button', { name: '买入' }));
+
+    expect(await screen.findByRole('heading', { name: '快速记录', level: 1 })).toBeInTheDocument();
+    expect(within(screen.getByLabelText('快速记录焦点卡')).getByText('买入')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '记录明细' }));
+    await user.click(await screen.findByRole('button', { name: '卖出' }));
+
+    expect(await screen.findByRole('heading', { name: '快速记录', level: 1 })).toBeInTheDocument();
+    expect(within(screen.getByLabelText('快速记录焦点卡')).getByText('卖出/赎回')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('快速记录焦点卡')).getByText('易方达沪深300ETF联接')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '记录明细' }));
+    await user.click(await screen.findByRole('button', { name: '估值' }));
+
+    expect(await screen.findByRole('heading', { name: '快速记录', level: 1 })).toBeInTheDocument();
+    expect(within(screen.getByLabelText('快速记录焦点卡')).getByText('估值')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('快速记录焦点卡')).getByText('易方达沪深300ETF联接')).toBeInTheDocument();
   });
 
   it('uses the selected build date for manual opening-position import', async () => {
@@ -5005,6 +6369,48 @@ describe('App shell', () => {
     expect(fetchMock).not.toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ method: 'POST' }));
   });
 
+  it('blocks opening-position import until any two of quantity, market value, and unit NAV are present', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.clear(screen.getByLabelText('当前市值'));
+    await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
+
+    expect(await screen.findByText('请填写期初份额/数量、当前市值、期初单位净值中的任意两项')).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ method: 'POST' }));
+  });
+
+  it('blocks opening-position import with invalid unit NAV', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.clear(screen.getByLabelText('当前市值'));
+    await user.type(screen.getByLabelText('期初单位净值'), 'abc');
+    await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
+
+    expect(await screen.findByText('请输入有效期初单位净值')).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ method: 'POST' }));
+  });
+
+  it('blocks cash opening-position import with invalid market value', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('期初产品类型'), 'cash');
+    await user.clear(screen.getByLabelText('当前市值'));
+    await user.type(screen.getByLabelText('当前市值'), 'abc');
+    await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
+
+    expect(await screen.findByText('请输入有效当前市值')).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ method: 'POST' }));
+  });
+
   it('blocks manual opening-position import with invalid historical cost', async () => {
     const fetchMock = mockFetch();
     const user = userEvent.setup();
@@ -5035,18 +6441,134 @@ describe('App shell', () => {
     expect(fetchMock).not.toHaveBeenCalledWith('/api/onboarding/opening-positions', expect.objectContaining({ method: 'POST' }));
   });
 
+  it('shows selected onboarding account details as read-only until creating a new account', async () => {
+    mockFetch({
+      accounts: [
+        { id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY', defaultFundFeeRule: 'fund_channel_0.12%', defaultStockFeeRule: 'brokerage_0.03%' },
+        { id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY', defaultFundFeeRule: 'custom_rate', defaultFundFeeRate: 0.0015, defaultStockFeeRule: 'custom_rate', defaultStockFeeRate: 0.00025 }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), 'broker');
+
+    expect(screen.getByLabelText('已有账户名称')).toHaveValue('华泰证券');
+    expect(screen.getByLabelText('已有账户类型')).toHaveValue('证券账户');
+    expect(screen.getByLabelText('已有账户币种')).toHaveValue('CNY');
+    expect(screen.getByLabelText('已有账户基金默认手续费规则')).toHaveValue('自定义费率 0.15%');
+    expect(screen.getByLabelText('已有账户股票/场内默认手续费规则')).toHaveValue('自定义费率 0.025%');
+    expect(screen.getByLabelText('已有账户名称')).toHaveAttribute('readonly');
+    expect(screen.queryByLabelText('账户名称')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '创建账户' })).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), '__new_account__');
+    expect(screen.getByLabelText('账户名称')).toHaveValue('天天基金');
+    expect(screen.getByRole('button', { name: '创建账户' })).toBeInTheDocument();
+  });
+
+  it('imports an opening position into an existing onboarding account and product without creating another product', async () => {
+    const fetchMock = mockFetch({
+      accounts: [
+        { id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' },
+        { id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' }
+      ],
+      products: [
+        { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+        { id: 'broker-etf', accountId: 'broker', name: '华泰沪深300ETF', kind: 'exchange_traded_fund', currency: 'CNY', status: 'open', code: '510300' },
+        { id: 'broker-manual-fee', accountId: 'broker', name: '华泰红利ETF', kind: 'exchange_traded_fund', currency: 'CNY', status: 'open', code: '510880', feeRule: 'manual_net' },
+        { id: 'broker-custom-fee', accountId: 'broker', name: '华泰创业板ETF', kind: 'exchange_traded_fund', currency: 'CNY', status: 'open', code: '159915', market: 'SZSE', valuationSource: 'auto', feeRule: 'custom_rate', feeRate: 0.002 }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), 'broker');
+    await user.selectOptions(screen.getByLabelText('初始化导入使用产品'), 'broker-etf');
+    expect(screen.getByLabelText('已有产品名称')).toHaveValue('华泰沪深300ETF');
+    expect(screen.getByLabelText('已有产品代码')).toHaveValue('510300');
+    expect(screen.getByLabelText('已有产品归属账户')).toHaveValue('华泰证券');
+    expect(screen.getByLabelText('已有产品类型')).toHaveValue('场内基金');
+    expect(screen.getByLabelText('已有产品币种')).toHaveValue('CNY');
+    expect(screen.getByLabelText('已有产品市场/渠道')).toHaveValue('-');
+    expect(screen.getByLabelText('已有产品估值方式')).toHaveValue('手动估值');
+    expect(screen.getByLabelText('已有产品手续费规则')).toHaveValue('继承账户 股票账户默认费率 0.03%');
+    expect(screen.getByLabelText('已有产品名称')).toHaveAttribute('readonly');
+    expect(screen.queryByLabelText('新产品名称')).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('初始化导入使用产品'), 'broker-custom-fee');
+    expect(screen.getByLabelText('已有产品名称')).toHaveValue('华泰创业板ETF');
+    expect(screen.getByLabelText('已有产品市场/渠道')).toHaveValue('SZSE');
+    expect(screen.getByLabelText('已有产品估值方式')).toHaveValue('自动估值');
+    expect(screen.getByLabelText('已有产品手续费规则')).toHaveValue('自定义费率 0.2%');
+    await user.selectOptions(screen.getByLabelText('初始化导入使用产品'), 'broker-manual-fee');
+    expect(screen.getByLabelText('已有产品手续费规则')).toHaveValue('手动净额');
+    await user.selectOptions(screen.getByLabelText('初始化导入使用产品'), 'broker-etf');
+    await user.clear(screen.getByLabelText('期初份额/数量'));
+    await user.type(screen.getByLabelText('期初份额/数量'), '1000');
+    await user.clear(screen.getByLabelText('当前市值'));
+    await user.type(screen.getByLabelText('当前市值'), '4200');
+    await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
+
+    const request = fetchMock.mock.calls.find(([url, init]) => url === '/api/onboarding/opening-positions' && init?.method === 'POST');
+    expect(request).toBeDefined();
+    const body = JSON.parse(String((request![1] as RequestInit).body)) as { products?: unknown[]; events: Array<{ accountId: string; productId: string; quantity: number; marketValue: number }> };
+    expect(body.products ?? []).toHaveLength(0);
+    expect(body.events[0]).toEqual(expect.objectContaining({ accountId: 'broker', productId: 'broker-etf', quantity: 1000, marketValue: 4200 }));
+  });
+
+  it('derives opening-position market value from quantity and unit NAV', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.clear(screen.getByLabelText('当前市值'));
+    await user.clear(screen.getByLabelText('期初份额/数量'));
+    await user.type(screen.getByLabelText('期初份额/数量'), '100');
+    await user.type(screen.getByLabelText('期初单位净值'), '2.5');
+    await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
+
+    const request = fetchMock.mock.calls.find(([url, init]) => url === '/api/onboarding/opening-positions' && init?.method === 'POST');
+    expect(request).toBeDefined();
+    const body = JSON.parse(String((request![1] as RequestInit).body)) as { events: Array<{ quantity: number; marketValue: number }> };
+    expect(body.events[0]).toEqual(expect.objectContaining({ quantity: 100, marketValue: 250 }));
+  });
+
+  it('derives opening-position quantity from market value and unit NAV', async () => {
+    const fetchMock = mockFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.clear(screen.getByLabelText('期初份额/数量'));
+    await user.clear(screen.getByLabelText('当前市值'));
+    await user.type(screen.getByLabelText('当前市值'), '360');
+    await user.type(screen.getByLabelText('期初单位净值'), '1.2');
+    await user.click(screen.getByRole('button', { name: '导入期初持仓' }));
+
+    const request = fetchMock.mock.calls.find(([url, init]) => url === '/api/onboarding/opening-positions' && init?.method === 'POST');
+    expect(request).toBeDefined();
+    const body = JSON.parse(String((request![1] as RequestInit).body)) as { events: Array<{ quantity: number; marketValue: number }> };
+    expect(body.events[0]).toEqual(expect.objectContaining({ quantity: 300, marketValue: 360 }));
+  });
+
   it('creates accounts and products from onboarding', async () => {
     const fetchMock = mockFetch();
     const user = userEvent.setup();
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), '__new_account__');
     await user.clear(screen.getByLabelText('账户名称'));
     await user.type(screen.getByLabelText('账户名称'), '华泰证券');
     await user.selectOptions(screen.getByLabelText('账户类型'), 'brokerage');
     await user.selectOptions(screen.getByLabelText('账户币种'), 'USD');
     await user.clear(screen.getByLabelText('新产品名称'));
     await user.type(screen.getByLabelText('新产品名称'), '贵州茅台');
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), '600519');
     await user.selectOptions(screen.getByLabelText('新产品归属账户'), 'broker');
     await user.selectOptions(screen.getByLabelText('新产品类型'), 'stock');
     await user.selectOptions(screen.getByLabelText('新产品币种'), 'CNY');
@@ -5071,7 +6593,7 @@ describe('App shell', () => {
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/products',
       expect.objectContaining({
-        body: expect.stringContaining('"accountId":"broker"')
+        body: expect.stringContaining('"accountId":"华泰证券"')
       })
     );
     expect(fetchMock).toHaveBeenCalledWith(
@@ -5092,6 +6614,7 @@ describe('App shell', () => {
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), '__new_account__');
     await user.clear(screen.getByLabelText('账户名称'));
     await user.type(screen.getByLabelText('账户名称'), '美元账户');
     await user.selectOptions(screen.getByLabelText('账户类型'), 'brokerage');
@@ -5108,6 +6631,8 @@ describe('App shell', () => {
 
     await user.clear(screen.getByLabelText('新产品名称'));
     await user.type(screen.getByLabelText('新产品名称'), '纳斯达克基金');
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), '513100');
     await user.click(screen.getByRole('button', { name: '创建产品' }));
 
     expect(await screen.findByText('产品已创建')).toBeInTheDocument();
@@ -5125,14 +6650,13 @@ describe('App shell', () => {
     );
   });
 
-  it('keeps explicit onboarding account selections after creating another account', async () => {
+  it('selects a newly created account for opening and closed-summary imports', async () => {
     mockFetch();
     const user = userEvent.setup();
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
-    await user.selectOptions(screen.getByLabelText('期初归属账户'), 'broker');
-    await user.selectOptions(screen.getByLabelText('已清仓归属账户'), 'broker');
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), '__new_account__');
     await user.clear(screen.getByLabelText('账户名称'));
     await user.type(screen.getByLabelText('账户名称'), '美元账户');
     await user.selectOptions(screen.getByLabelText('账户类型'), 'brokerage');
@@ -5140,10 +6664,10 @@ describe('App shell', () => {
     await user.click(screen.getByRole('button', { name: '创建账户' }));
 
     expect(await screen.findByText('账户已创建')).toBeInTheDocument();
-    expect(screen.getByLabelText('期初归属账户')).toHaveValue('broker');
-    expect(screen.getByLabelText('期初产品币种')).toHaveValue('CNY');
-    expect(screen.getByLabelText('已清仓归属账户')).toHaveValue('broker');
-    expect(screen.getByLabelText('已清仓币种')).toHaveValue('CNY');
+    expect(screen.getByLabelText('期初归属账户')).toHaveValue('美元账户');
+    expect(screen.getByLabelText('期初产品币种')).toHaveValue('USD');
+    expect(screen.getByLabelText('已清仓归属账户')).toHaveValue('美元账户');
+    expect(screen.getByLabelText('已清仓币种')).toHaveValue('USD');
   });
 
   it('shows account and product creation failure states', async () => {
@@ -5152,7 +6676,11 @@ describe('App shell', () => {
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), '__new_account__');
     await user.click(screen.getByRole('button', { name: '创建账户' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), 'fund-account');
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), '510300');
     await user.click(screen.getByRole('button', { name: '创建产品' }));
 
     expect(await screen.findByText('账户创建失败')).toBeInTheDocument();
@@ -5192,6 +6720,8 @@ describe('App shell', () => {
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), '510300');
     await user.click(screen.getByRole('button', { name: '创建产品' }));
 
     expect(await screen.findByText('产品创建失败：产品币种必须和账户币种一致')).toBeInTheDocument();
@@ -5208,6 +6738,7 @@ describe('App shell', () => {
     await user.selectOptions(screen.getByLabelText('新产品归属账户'), 'broker');
     expect(screen.getByLabelText('新产品币种')).toHaveValue('CNY');
 
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), '__new_account__');
     await user.selectOptions(screen.getByLabelText('账户币种'), 'USD');
     await user.clear(screen.getByLabelText('账户名称'));
     await user.type(screen.getByLabelText('账户名称'), '美元账户');
@@ -5247,9 +6778,14 @@ describe('App shell', () => {
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), '__new_account__');
     await user.clear(screen.getByLabelText('账户名称'));
     await user.clear(screen.getByLabelText('新产品名称'));
     await user.click(screen.getByRole('button', { name: '创建账户' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), 'fund-account');
+    await user.clear(screen.getByLabelText('新产品名称'));
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), '510300');
     await user.click(screen.getByRole('button', { name: '创建产品' }));
 
     expect(await screen.findByText('账户创建失败：账户名称不能为空或已存在')).toBeInTheDocument();
@@ -5265,7 +6801,11 @@ describe('App shell', () => {
 
     render(<App />);
     await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), '__new_account__');
     await user.click(screen.getByRole('button', { name: '创建账户' }));
+    await user.selectOptions(screen.getByLabelText('初始化导入使用账户'), 'fund-account');
+    await user.clear(screen.getByLabelText('新产品代码'));
+    await user.type(screen.getByLabelText('新产品代码'), '510300');
     await user.click(screen.getByRole('button', { name: '创建产品' }));
 
     expect(await screen.findByText('账户创建失败：账户名称不能为空或已存在')).toBeInTheDocument();
@@ -5835,6 +7375,44 @@ describe('App shell', () => {
     expect(screen.getByText('当前选中：closed-summary:短债基金a:2025-12-28 · 已清仓汇总')).toBeInTheDocument();
   });
 
+  it('imports a closed-position summary into an existing closed product without editing product metadata', async () => {
+    const fetchMock = mockFetch({
+      accounts: [
+        { id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' },
+        { id: 'broker', name: '美股券商', type: 'brokerage', baseCurrency: 'USD' }
+      ],
+      products: [
+        { id: 'closed-us-stock', accountId: 'broker', name: '已清仓美股', kind: 'stock', currency: 'USD', status: 'closed', code: 'AAPL', market: 'NASDAQ', valuationSource: 'auto', feeRule: 'manual_net' }
+      ]
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '初始化导入' }));
+    await user.selectOptions(screen.getByLabelText('已清仓归属账户'), 'broker');
+    await user.selectOptions(screen.getByLabelText('已清仓使用产品'), 'closed-us-stock');
+    expect(screen.getByLabelText('已有已清仓产品名称')).toHaveValue('已清仓美股');
+    expect(screen.getByLabelText('已有已清仓产品代码')).toHaveValue('AAPL');
+    expect(screen.getByLabelText('已有已清仓产品归属账户')).toHaveValue('美股券商');
+    expect(screen.getByLabelText('已有已清仓产品类型')).toHaveValue('股票');
+    expect(screen.getByLabelText('已有已清仓产品币种')).toHaveValue('USD');
+    expect(screen.getByLabelText('已有已清仓产品市场/渠道')).toHaveValue('NASDAQ');
+    expect(screen.getByLabelText('已有已清仓产品手续费规则')).toHaveValue('手动净额');
+    expect(screen.getByLabelText('已有已清仓产品名称')).toHaveAttribute('readonly');
+    expect(screen.queryByLabelText('已清仓产品名称')).not.toBeInTheDocument();
+    await user.clear(screen.getByLabelText('已清仓到账金额'));
+    await user.type(screen.getByLabelText('已清仓到账金额'), '1100');
+    await user.clear(screen.getByLabelText('已清仓成本'));
+    await user.type(screen.getByLabelText('已清仓成本'), '1000');
+    await user.click(screen.getByRole('button', { name: '导入已清仓收益汇总' }));
+
+    const request = fetchMock.mock.calls.find(([url, init]) => url === '/api/onboarding/opening-positions' && init?.method === 'POST');
+    expect(request).toBeDefined();
+    const body = JSON.parse(String((request![1] as RequestInit).body)) as { products?: unknown[]; events: Array<{ accountId: string; productId: string; currency: string; amount: number; costBasis: number }> };
+    expect(body.products ?? []).toHaveLength(0);
+    expect(body.events[0]).toEqual(expect.objectContaining({ accountId: 'broker', productId: 'closed-us-stock', currency: 'USD', amount: 1100, costBasis: 1000 }));
+  });
+
   it('blocks closed-position summary import when product currency does not match the selected account', async () => {
     const fetchMock = mockFetch();
     const user = userEvent.setup();
@@ -6052,9 +7630,12 @@ describe('App shell', () => {
       '/api/providers/refresh',
       expect.objectContaining({
         method: 'POST',
-        body: expect.stringContaining('CN_SAVINGS_BOND_5Y')
+        body: expect.stringContaining('SSE50_CLOSE')
       })
     );
+    expect(fetchMock).toHaveBeenCalledWith('/api/providers/refresh', expect.objectContaining({ body: expect.stringContaining('NASDAQ100_CLOSE') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/providers/refresh', expect.objectContaining({ body: expect.stringContaining('CSI300_CLOSE') }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/providers/refresh', expect.objectContaining({ body: expect.stringContaining('SP500_CLOSE') }));
   });
 
   it('reloads baseline cache trends after provider refresh succeeds', async () => {
@@ -6233,11 +7814,17 @@ function mockFetch(options: {
   qualityIssuesAfterProviderRefresh?: Array<{ id: string; type?: string; severity?: string; message: string; suggestedAction?: string; productId?: string; createdAt?: string }>;
   acceptedRiskCount?: number;
   omitAcceptedRiskCount?: boolean;
-  products?: Array<{ id: string; accountId: string; name: string; kind?: string; currency: string; status: string }>;
-  accounts?: Array<{ id: string; name: string; type: string; baseCurrency: string }>;
+  products?: Array<{ id: string; accountId: string; name: string; kind?: string; currency: string; status: string; archived?: boolean; code?: string; market?: string; valuationSource?: string; providerSymbol?: string; feeRule?: string; feeRate?: number }>;
+  accounts?: Array<{ id: string; name: string; type: string; baseCurrency: string; defaultFeeRule?: string; defaultFundFeeRule?: string; defaultFundFeeRate?: number; defaultStockFeeRule?: string; defaultStockFeeRate?: number }>;
   baselineDataPoints?: Array<{ id: string; kind: string; value: number; date: string; source: string; currency: string; fallback?: boolean }>;
   refreshedBaselineDataPoints?: Array<{ id: string; kind: string; value: number; date: string; source: string; currency: string; fallback?: boolean }>;
   providers?: Array<{ id: string; kind: string; name: string; enabled: boolean; envKeyName: string; notes: string }>;
+  productMetadataByCode?: Record<string, { code: string; name: string; kind: string; market: string; valuationSource?: string }>;
+  productMetadataError?: { error: string };
+  productMetadataEmptySuccess?: boolean;
+  productArchiveOmitsProduct?: boolean;
+  productArchiveError?: { error: string; field?: string };
+  productDeleteError?: { error: string; field?: string };
   ledgerEventError?: { error: string; field?: string };
   revisionError?: { error: string; field?: string };
   calibrationError?: { error: string; field?: string };
@@ -6256,6 +7843,12 @@ function mockFetch(options: {
   let ledgerEventSaved = false;
   let pendingEntriesChanged = false;
   let recurringEntriesGenerated = false;
+  const products = [
+    ...(options.products ?? [
+      { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
+      { id: 'closed-fund', accountId: 'fund-account', name: '已赎回短债基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'closed' }
+    ])
+  ];
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
     if (url.includes('/api/portfolio/summary')) {
@@ -6277,12 +7870,7 @@ function mockFetch(options: {
       });
     }
     if (url.endsWith('/api/products') && init?.method !== 'POST') {
-      return response({
-        products: options.products ?? [
-          { id: 'fund-001', accountId: 'fund-account', name: '易方达沪深300ETF联接', kind: 'off_exchange_fund', currency: 'CNY', status: 'open' },
-          { id: 'closed-fund', accountId: 'fund-account', name: '已赎回短债基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'closed' }
-        ]
-      });
+      return response({ products });
     }
     if (url.endsWith('/api/accounts') && init?.method !== 'POST') {
       return response({
@@ -6291,6 +7879,20 @@ function mockFetch(options: {
           { id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' }
         ]
       });
+    }
+    if (url.startsWith('/api/product-metadata')) {
+      if (options.productMetadataError) {
+        return response(options.productMetadataError, 500);
+      }
+      if (options.productMetadataEmptySuccess) {
+        return response({});
+      }
+      const code = new URL(url, 'http://127.0.0.1').searchParams.get('code') ?? '';
+      const metadata = options.productMetadataByCode?.[code];
+      if (metadata === undefined) {
+        return response({ error: 'product_metadata_not_found', code }, 404);
+      }
+      return response({ metadata });
     }
     const valuationReadinessMatch = url.match(/\/api\/products\/(.+)\/valuation-readiness/);
     if (valuationReadinessMatch) {
@@ -6310,6 +7912,9 @@ function mockFetch(options: {
     if (url.endsWith('/api/products/fund-001/ledger-events')) {
       if (options.productEventsResponse) {
         return options.productEventsResponse;
+      }
+      if (options.productEventsByProduct?.['fund-001']) {
+        return response({ events: options.productEventsByProduct['fund-001'] });
       }
       return response({
         events: [
@@ -6418,8 +8023,8 @@ function mockFetch(options: {
       providersRefreshed = true;
       return response({ inserted: 3, skipped: 0 });
     }
-    if (url.endsWith('/api/accounts') || url.endsWith('/api/products')) {
-      if (url.endsWith('/api/accounts') && options.accountError) {
+    if (url.endsWith('/api/accounts') || /\/api\/accounts\/[^/]+$/.test(url) || url.endsWith('/api/products')) {
+      if ((url.endsWith('/api/accounts') || /\/api\/accounts\/[^/]+$/.test(url)) && options.accountError) {
         return response(options.accountError, 400);
       }
       if (url.endsWith('/api/products') && options.productError) {
@@ -6429,6 +8034,33 @@ function mockFetch(options: {
         return response({ error: 'failed' }, 500);
       }
       return response({ ok: true }, 201);
+    }
+    const productArchiveMatch = url.match(/\/api\/products\/([^/]+)\/archive$/);
+    if (productArchiveMatch && init?.method === 'PATCH') {
+      if (options.productArchiveError) {
+        return response(options.productArchiveError, 500);
+      }
+      const productId = decodeURIComponent(productArchiveMatch[1]!);
+      const index = products.findIndex((product) => product.id === productId);
+      if (index === -1) {
+        return response({ error: 'not_found' }, 404);
+      }
+      const body = JSON.parse(String(init.body ?? '{}')) as { archived?: boolean };
+      products[index] = { ...products[index]!, archived: body.archived === true };
+      return response(options.productArchiveOmitsProduct ? { ok: true } : { ok: true, product: products[index] });
+    }
+    const productDeleteMatch = url.match(/\/api\/products\/([^/]+)$/);
+    if (productDeleteMatch && init?.method === 'DELETE') {
+      if (options.productDeleteError) {
+        return response(options.productDeleteError, 409);
+      }
+      const productId = decodeURIComponent(productDeleteMatch[1]!);
+      const index = products.findIndex((product) => product.id === productId);
+      if (index === -1) {
+        return response({ error: 'not_found' }, 404);
+      }
+      products.splice(index, 1);
+      return response({ ok: true, productId });
     }
     if (url.endsWith('/api/jobs')) {
       return response({

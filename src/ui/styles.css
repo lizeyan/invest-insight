@@ -1193,6 +1193,7 @@ button.muted {
 }
 
 .onboardingWorkbench,
+.managementWorkbench,
 .recordWorkbench,
 .sourceWorkbench,
 .taskWorkbench {
@@ -1208,13 +1209,30 @@ button.muted {
 }
 
 .onboardingWorkbench {
-  grid-template-columns: minmax(430px, 1.1fr) minmax(340px, 0.9fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.onboardingStepWorkbench {
+  gap: 14px;
+}
+
+.managementWorkbench {
+  grid-template-columns: minmax(360px, 0.85fr) minmax(420px, 1.15fr);
+}
+
+.recordWorkbench {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.onboardingStepWorkbench .onboardingScenarioPanel,
+.onboardingStepWorkbench .openingWorkbenchPanel,
+.onboardingStepWorkbench .batchImportPanel,
+.onboardingStepWorkbench .closedSummaryPanel {
+  grid-column: 1 / -1;
 }
 
 .openingWorkbenchPanel {
   border-left: 5px solid var(--primary);
-  grid-row: span 2;
-  order: -1;
 }
 
 .onboardingScenarioPanel {
@@ -1225,12 +1243,174 @@ button.muted {
   border-left: 5px solid var(--data);
 }
 
+.productSetupPanel {
+  border-left: 5px solid var(--benchmark);
+}
+
 .batchImportPanel {
   border-left: 5px solid var(--blue);
 }
 
 .closedSummaryPanel {
   border-left: 5px solid var(--benchmark);
+}
+
+.managementPrimaryPanel {
+  border-left: 5px solid var(--data);
+}
+
+.managementSecondaryPanel {
+  border-left: 5px solid var(--primary);
+}
+
+.managementSecondaryPanel .recordItem {
+  grid-template-columns: minmax(0, 1fr) minmax(112px, auto);
+}
+
+.managementSecondaryPanel .recordItem span {
+  grid-column: 1;
+}
+
+.managementSecondaryPanel .recordItem button {
+  grid-column: 2;
+  justify-self: stretch;
+  min-width: 112px;
+}
+
+.managementActionButton {
+  background: var(--slate-soft);
+  border-color: var(--line-strong);
+  color: var(--ink);
+  min-width: 112px;
+}
+
+.managementActionButton:hover {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary-strong);
+}
+
+.productSelectionPanel {
+  align-content: start;
+}
+
+.productSelectionPanel .recordItem {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.productSelectionPanel .recordItem span,
+.productSelectionPanel .recordItem button {
+  grid-column: auto;
+}
+
+.selectedProductActionPanel {
+  background:
+    linear-gradient(135deg, rgba(10, 124, 114, 0.1), transparent 46%),
+    #ffffff;
+  border-color: rgba(10, 124, 114, 0.28);
+}
+
+.selectedProductActionPanel .compactActionRow {
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+}
+
+.selectedProductActionPanel .managementActionButton {
+  min-width: 0;
+}
+
+.productValuationTimeline {
+  background:
+    linear-gradient(135deg, rgba(37, 99, 235, 0.08), transparent 44%),
+    linear-gradient(225deg, rgba(10, 124, 114, 0.08), transparent 42%),
+    #ffffff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  overflow: hidden;
+  padding: 12px;
+}
+
+.productValuationTimeline svg {
+  background:
+    repeating-linear-gradient(90deg, transparent 0 58px, var(--chart-grid) 58px 59px),
+    linear-gradient(180deg, #fbfdfd 0%, #f2f8f7 100%);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  display: block;
+  min-height: 220px;
+  width: 100%;
+}
+
+.productValuationTimeline .axis {
+  stroke: #c9d4d8;
+  stroke-dasharray: 5 5;
+}
+
+.productValuationTimeline .marketArea {
+  fill: rgba(37, 99, 235, 0.12);
+}
+
+.productValuationTimeline .marketLine {
+  stroke: var(--blue);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 4;
+}
+
+.productValuationTimeline .unitLine {
+  stroke: var(--primary);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 3;
+}
+
+.productValuationTimeline .marketPoint,
+.productValuationTimeline .unitPoint {
+  cursor: pointer;
+  fill: #ffffff;
+  outline: none;
+  stroke-width: 2;
+}
+
+.productValuationTimeline .marketPoint {
+  stroke: var(--blue);
+}
+
+.productValuationTimeline .unitPoint {
+  stroke: var(--primary);
+}
+
+.productValuationTimeline .marketPoint.active,
+.productValuationTimeline .marketPoint:focus {
+  fill: var(--blue);
+  stroke: #ffffff;
+  stroke-width: 3;
+}
+
+.productValuationTimeline .unitPoint.active,
+.productValuationTimeline .unitPoint:focus {
+  fill: var(--primary);
+  stroke: #ffffff;
+  stroke-width: 3;
+}
+
+.productValuationTimeline figcaption {
+  align-items: center;
+  color: var(--muted);
+  display: grid;
+  font-size: 12px;
+  gap: 8px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.productValuationTimeline figcaption strong {
+  color: var(--ink);
+  font-size: 13px;
+  justify-self: center;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 .taskWorkbench {
@@ -1265,15 +1445,18 @@ button.muted {
 
 .productSelectorPanel {
   border-left: 5px solid var(--primary);
-  grid-row: span 3;
 }
 
 .sourceCachePanel {
   border-left: 5px solid var(--primary);
 }
 
+.primarySourceTrendPanel {
+  grid-column: 1 / -1;
+}
+
 .sourceTrendPanel {
-  grid-row: span 2;
+  grid-row: auto;
 }
 
 .productChoiceItem {
@@ -1299,6 +1482,32 @@ button.muted {
 
 .dashboardHero .metricGrid {
   grid-template-columns: repeat(2, minmax(190px, 1fr));
+}
+
+.overviewQuickRecordCompat {
+  height: 1px;
+  left: -10000px;
+  overflow: hidden;
+  position: absolute;
+  top: 0;
+  width: 1px;
+}
+
+.inactiveOnboardingModule {
+  height: 1px;
+  left: -10000px;
+  overflow: hidden;
+  position: absolute;
+  top: 0;
+  width: 1px;
+}
+
+.quickRecordStandalonePage .portfolioHeaderRight,
+.quickRecordStandalonePage .dashboardHero,
+.quickRecordStandalonePage .statusGrid,
+.quickRecordStandalonePage .emptyOnboardingLaunchpad,
+.quickRecordStandalonePage > .panel:not(.actionPanel) {
+  display: none;
 }
 
 .emptyOnboardingLaunchpad {
@@ -1996,6 +2205,18 @@ button.muted {
   padding: 0 11px;
 }
 
+.inputActionRow {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+.fieldActionButton {
+  min-height: 40px;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+
 .wideField textarea {
   min-height: 140px;
   padding: 10px;
@@ -2083,10 +2304,18 @@ button.muted {
   min-height: 76px;
 }
 
+.scenarioButtonRow {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .scenarioButton {
-  justify-content: flex-start;
+  justify-content: center;
   font-weight: 800;
   min-height: 44px;
+  min-width: 0;
+  white-space: normal;
 }
 
 .scenarioButton[aria-pressed="true"] {
@@ -2104,6 +2333,16 @@ button.muted {
 .recordItem:hover {
   border-color: var(--line-strong);
   box-shadow: var(--shadow-soft);
+}
+
+.singleLineActionRow {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.singleLineActionRow button {
+  min-width: 0;
+  padding-inline: 10px;
+  white-space: nowrap;
 }
 
 .recoveryEntryList {
@@ -3028,6 +3267,7 @@ button.muted {
 
   .baselinePanel .metricGrid,
   .analysisWorkbench,
+  .managementWorkbench,
   .onboardingWorkbench,
   .recordWorkbench,
   .sourceWorkbench,
@@ -3054,7 +3294,8 @@ button.muted {
   }
 
   .pageSurface {
-    padding: 18px;
+    gap: 14px;
+    padding: 14px;
   }
 
   .pageHeader,
@@ -3075,6 +3316,64 @@ button.muted {
 
   .heroHeadlineMetric strong {
     font-size: 26px;
+  }
+
+  .portfolioHeroHeader,
+  .analysisHeroHeader,
+  .onboardingHeroHeader,
+  .recordsHeroHeader,
+  .sourceHeroHeader,
+  .taskHeroHeader {
+    min-height: auto;
+    padding: 16px;
+  }
+
+  .statusGrid,
+  .metricGrid,
+  .briefingBoard,
+  .dashboardHero,
+  .actionPanel {
+    gap: 10px;
+  }
+
+  .statusGrid article,
+  .metricGrid article,
+  .panel {
+    padding: 13px;
+  }
+
+  .statusCard {
+    min-height: 92px;
+  }
+
+  .metricCard {
+    min-height: 86px;
+  }
+
+  .heroMetrics {
+    grid-auto-rows: minmax(96px, auto);
+  }
+
+  .heroMetric.total {
+    min-height: 108px;
+  }
+
+  .heroMetric .metricGlyph {
+    height: 38px;
+  }
+
+  .portfolioPulseBoard .briefingLane {
+    min-height: 78px;
+    padding: 11px 13px;
+  }
+
+  .briefingLane .miniGauge {
+    height: 34px;
+    width: 34px;
+  }
+
+  .compositionChart {
+    min-height: 0;
   }
 
   .workbenchNotice {
@@ -3106,6 +3405,7 @@ button.muted {
   .quickRecordInputPane .formGrid,
   .baselinePanel .metricGrid,
   .analysisWorkbench,
+  .managementWorkbench,
   .onboardingWorkbench,
   .recordWorkbench,
   .sourceWorkbench,
