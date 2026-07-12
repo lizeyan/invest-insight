@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { FrankfurterFxProvider, SavingsBondAnnouncementProvider, StooqBaselineProvider, createRealBaselineProvider } from '../../src/server/providers';
+import { FrankfurterFxProvider, SavingsBondAnnouncementProvider, StooqBaselineProvider, createRealBaselineProvider, createRealProductValuationProvider } from '../../src/server/providers';
 
 describe('real provider adapters', () => {
   it('fetches USD/CNY from Frankfurter without exposing secrets', async () => {
@@ -105,6 +105,61 @@ describe('real provider adapters', () => {
     await expect(provider.fetch('CN_SAVINGS_BOND_5Y', '2026-06-18')).resolves.toMatchObject({ kind: 'CN_SAVINGS_BOND_5Y', value: 0.017 });
   });
 
+  it('fetches product valuations from Stooq and Eastmoney providers', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(textResponse('Date,Open,High,Low,Close,Volume\n2026-07-12,30,33,29,32.5,0\n'))
+      .mockResolvedValueOnce(textResponse('<tr><td>2026-07-12</td><td>1.2345</td><td>1.2345</td></tr>', 200, 'text/html'));
+    const provider = createRealProductValuationProvider(fetch);
+
+    await expect(
+      provider.fetch(
+        { id: 'stock-001', accountId: 'broker', name: '招商银行', kind: 'stock', currency: 'CNY', status: 'open', code: '600036', market: 'SSE', valuationSource: 'auto', providerSymbol: 'SSE:600036' },
+        '2026-07-12'
+      )
+    ).resolves.toMatchObject({ productId: 'stock-001', unitValue: 32.5, source: 'Stooq' });
+    await expect(
+      provider.fetch(
+        { id: 'fund-001', accountId: 'fund-account', name: '基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open', code: '110020', market: 'CN_FUND', valuationSource: 'auto', providerSymbol: 'CN_FUND:110020' },
+        '2026-07-12'
+      )
+    ).resolves.toMatchObject({ productId: 'fund-001', unitValue: 1.2345, source: 'Eastmoney Fund' });
+    expect(fetch).toHaveBeenCalledWith('https://stooq.com/q/d/l/?s=600036.cn&d1=20260712&d2=20260712&i=d');
+    expect(fetch).toHaveBeenCalledWith('https://fundf10.eastmoney.com/F10DataApi.aspx?type=lsjz&code=110020&sdate=2026-07-12&edate=2026-07-12&per=1');
+  });
+
+  it('maps other product markets and fails clearly on unsupported product provider payloads', async () => {
+    const provider = createRealProductValuationProvider(async () => textResponse('Date,Open,High,Low,Close,Volume\n2026-07-12,1,2,1,1.8,0\n'));
+
+    await expect(
+      provider.fetch({ id: 'sz-etf', accountId: 'broker', name: '深市ETF', kind: 'exchange_traded_fund', currency: 'CNY', status: 'open', market: 'SZSE', valuationSource: 'auto', providerSymbol: 'SZSE:159941' }, '2026-07-12')
+    ).resolves.toMatchObject({ unitValue: 1.8 });
+    await expect(
+      provider.fetch({ id: 'us-stock', accountId: 'broker', name: 'Apple', kind: 'stock', currency: 'USD', status: 'open', market: 'NASDAQ', valuationSource: 'auto', providerSymbol: 'NASDAQ:AAPL' }, '2026-07-12')
+    ).resolves.toMatchObject({ unitValue: 1.8 });
+    await expect(
+      provider.fetch({ id: 'hk-stock', accountId: 'broker', name: '港股', kind: 'stock', currency: 'CNY', status: 'open', market: 'HKEX', valuationSource: 'auto', providerSymbol: 'HKEX:00700' }, '2026-07-12')
+    ).resolves.toMatchObject({ unitValue: 1.8 });
+    await expect(
+      createRealProductValuationProvider(async () => textResponse('', 500)).fetch({ id: 'bad-fund', accountId: 'fund-account', name: '坏基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open', market: 'CN_FUND', valuationSource: 'auto', providerSymbol: 'CN_FUND:110020', code: '110020' }, '2026-07-12')
+    ).rejects.toThrow('Eastmoney fund request failed');
+    await expect(
+      createRealProductValuationProvider(async () => textResponse('无净值')).fetch({ id: 'bad-fund', accountId: 'fund-account', name: '坏基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open', market: 'CN_FUND', valuationSource: 'auto', providerSymbol: 'CN_FUND:110020', code: '110020' }, '2026-07-12')
+    ).rejects.toThrow('Eastmoney fund response did not include a unit value');
+    await expect(
+      provider.fetch({ id: 'no-code-fund', accountId: 'fund-account', name: '坏基金', kind: 'off_exchange_fund', currency: 'CNY', status: 'open', market: 'CN_FUND', valuationSource: 'auto', providerSymbol: 'CN_FUND:' }, '2026-07-12')
+    ).rejects.toThrow('does not include a code');
+    await expect(
+      provider.fetch({ id: 'manual', accountId: 'bank', name: '手动产品', kind: 'bank_wealth', currency: 'CNY', status: 'open', market: 'BANK_MANUAL', valuationSource: 'manual' }, '2026-07-12')
+    ).rejects.toThrow('Product provider does not support manual');
+    await expect(
+      provider.fetch({ id: 'unknown-market', accountId: 'broker', name: '未知市场', kind: 'stock', currency: 'CNY', status: 'open', market: 'MANUAL', valuationSource: 'auto', providerSymbol: 'MANUAL:ABC' }, '2026-07-12')
+    ).rejects.toThrow('Product provider does not support MANUAL:ABC');
+    await expect(
+      createRealProductValuationProvider(async () => textResponse('', 500)).fetch({ id: 'bad-stock', accountId: 'broker', name: '坏股票', kind: 'stock', currency: 'CNY', status: 'open', market: 'SSE', valuationSource: 'auto', providerSymbol: 'SSE:600036' }, '2026-07-12')
+    ).rejects.toThrow('Stooq product request failed');
+  });
+
   it('fails clearly on provider HTTP or payload errors', async () => {
     await expect(new FrankfurterFxProvider(async () => jsonResponse({ error: 'bad' }, 500)).fetch('USD_CNY', '2026-06-18')).rejects.toThrow(
       'Frankfurter request failed'
@@ -139,9 +194,9 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function textResponse(text: string, status = 200): Response {
+function textResponse(text: string, status = 200, contentType = 'text/csv'): Response {
   return new Response(text, {
     status,
-    headers: { 'content-type': 'text/csv' }
+    headers: { 'content-type': contentType }
   });
 }

@@ -1151,6 +1151,7 @@ button.muted {
 .onboardingSummaryLane.opening,
 .recordSummaryLane.revision,
 .sourceSummaryLane.provider,
+.sourceSummaryLane.product,
 .taskSummaryLane.backup {
   background: linear-gradient(135deg, rgba(255, 244, 212, 0.92), rgba(255, 255, 255, 0.92));
 }
@@ -1158,6 +1159,7 @@ button.muted {
 .onboardingSummaryLane.opening::before,
 .recordSummaryLane.revision::before,
 .sourceSummaryLane.provider::before,
+.sourceSummaryLane.product::before,
 .taskSummaryLane.backup::before {
   background: var(--benchmark);
 }
@@ -1165,6 +1167,7 @@ button.muted {
 .onboardingSummaryLane.opening svg,
 .recordSummaryLane.revision svg,
 .sourceSummaryLane.provider svg,
+.sourceSummaryLane.product svg,
 .taskSummaryLane.backup svg {
   background: var(--benchmark-soft);
   color: var(--benchmark);
@@ -1206,6 +1209,10 @@ button.muted {
 
 .sourceWorkbench {
   grid-template-columns: minmax(420px, 1.1fr) minmax(340px, 0.9fr);
+}
+
+.sourceStatusBoard {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .onboardingWorkbench {
@@ -1411,6 +1418,33 @@ button.muted {
   justify-self: center;
   overflow-wrap: anywhere;
   text-align: center;
+}
+
+.productAcquisitionPanel {
+  border-left: 5px solid var(--benchmark);
+  grid-column: 1 / -1;
+}
+
+.productAcquisitionPanel .summaryStrip {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.productAcquisitionList {
+  max-height: 360px;
+}
+
+.productAcquisitionItem {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.98), rgba(248, 251, 251, 0.96));
+  border-color: rgba(215, 225, 227, 0.9);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.productAcquisitionItem.auto {
+  box-shadow: inset 5px 0 0 rgba(37, 99, 235, 0.16);
+}
+
+.productAcquisitionItem.fallback {
+  box-shadow: inset 5px 0 0 rgba(183, 120, 31, 0.2);
 }
 
 .taskWorkbench {

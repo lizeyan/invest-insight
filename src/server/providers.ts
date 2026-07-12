@@ -1,5 +1,5 @@
-import type { BaselineDataPointRecord } from './database';
-import type { BaselineProvider } from './jobs';
+import type { BaselineDataPointRecord, ProductRecord } from './database';
+import type { BaselineProvider, ProductValuationProvider } from './jobs';
 
 type FetchLike = (url: string) => Promise<Response>;
 
@@ -120,6 +120,87 @@ export function createRealBaselineProvider(fetchImpl: FetchLike = fetch): Baseli
       return savingsBond.fetch(kind, date);
     }
   };
+}
+
+export function createRealProductValuationProvider(fetchImpl: FetchLike = fetch): ProductValuationProvider {
+  return {
+    async fetch(product: ProductRecord, date: string) {
+      if (product.market === 'CN_FUND') {
+        return fetchEastmoneyFundValuation(product, date, fetchImpl);
+      }
+      const symbol = stooqProductSymbol(product);
+      if (symbol === undefined) {
+        throw new Error(`Product provider does not support ${product.providerSymbol ?? product.id}`);
+      }
+      const compactDate = date.replaceAll('-', '');
+      const response = await fetchImpl(`https://stooq.com/q/d/l/?s=${encodeURIComponent(symbol)}&d1=${compactDate}&d2=${compactDate}&i=d`);
+      if (!response.ok) {
+        throw new Error(`Stooq product request failed: ${response.status}`);
+      }
+      const close = parseStooqClose(await response.text());
+      return {
+        productId: product.id,
+        date,
+        unitValue: close,
+        currency: product.currency,
+        source: 'Stooq',
+        providerTimestamp: `${date}T15:00:00.000Z`,
+        fallback: false
+      };
+    }
+  };
+}
+
+async function fetchEastmoneyFundValuation(product: ProductRecord, date: string, fetchImpl: FetchLike) {
+  const code = product.code?.trim();
+  if (!code) {
+    throw new Error(`Fund product ${product.id} does not include a code`);
+  }
+  const url = `https://fundf10.eastmoney.com/F10DataApi.aspx?type=lsjz&code=${encodeURIComponent(code)}&sdate=${date}&edate=${date}&per=1`;
+  const response = await fetchImpl(url);
+  if (!response.ok) {
+    throw new Error(`Eastmoney fund request failed: ${response.status}`);
+  }
+  const unitValue = parseEastmoneyFundUnitValue(await response.text(), date);
+  return {
+    productId: product.id,
+    date,
+    unitValue,
+    currency: product.currency,
+    source: 'Eastmoney Fund',
+    providerTimestamp: `${date}T15:00:00.000Z`,
+    fallback: false
+  };
+}
+
+function stooqProductSymbol(product: ProductRecord): string | undefined {
+  const [market, rawSymbol] = product.providerSymbol?.split(':') ?? [];
+  const symbol = rawSymbol?.trim().toLowerCase();
+  if (!market || !symbol) {
+    return undefined;
+  }
+  if (market === 'SSE' || market === 'SZSE') {
+    return `${symbol}.cn`;
+  }
+  if (market === 'NASDAQ' || market === 'NYSE') {
+    return `${symbol}.us`;
+  }
+  if (market === 'HKEX') {
+    return `${symbol}.hk`;
+  }
+  return undefined;
+}
+
+function parseEastmoneyFundUnitValue(text: string, date: string): number {
+  const compact = text.replace(/\s+/g, ' ');
+  const rowPattern = new RegExp(`${date}[^<]*</td>\\s*<td[^>]*>([0-9]+(?:\\.[0-9]+)?)`);
+  const rowMatch = compact.match(rowPattern);
+  const genericMatch = compact.match(/<td[^>]*>([0-9]+(?:\.[0-9]+)?)<\/td>/);
+  const value = Number(rowMatch?.[1] ?? genericMatch?.[1]);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error('Eastmoney fund response did not include a unit value');
+  }
+  return value;
 }
 
 function parseFiveYearSavingsBondRate(text: string): number {

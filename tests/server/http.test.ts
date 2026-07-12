@@ -174,6 +174,7 @@ describe('HTTP server helpers', () => {
       'data_quality_scan',
       'fx_refresh',
       'market_refresh',
+      'product_valuation_refresh',
       'recurring_investment_generation'
     ]);
     expect(database.pendingEntries.listByStatus('pending')).toEqual(
@@ -215,6 +216,7 @@ describe('HTTP server helpers', () => {
       { type: 'data_quality_scan', status: 'success' },
       { type: 'fx_refresh', status: 'failed', error: 'fx unavailable' },
       { type: 'market_refresh', status: 'success', generatedRecords: 4 },
+      { type: 'product_valuation_refresh', status: 'success', generatedRecords: 1 },
       { type: 'recurring_investment_generation', status: 'success' }
     ]);
     expect(database.baselineDataPoints.exists('USD_CNY:2026-06-19')).toBe(false);
@@ -242,6 +244,7 @@ describe('HTTP server helpers', () => {
       { type: 'data_quality_scan', status: 'success' },
       { type: 'fx_refresh', status: 'success' },
       { type: 'market_refresh', status: 'success' },
+      { type: 'product_valuation_refresh', status: 'success' },
       { type: 'recurring_investment_generation', status: 'success' }
     ]);
     database.close();
@@ -263,6 +266,7 @@ describe('HTTP server helpers', () => {
       { type: 'data_quality_scan', status: 'success' },
       { type: 'fx_refresh', status: 'success' },
       { type: 'market_refresh', status: 'success' },
+      { type: 'product_valuation_refresh', status: 'success' },
       { type: 'recurring_investment_generation', status: 'success' }
     ]);
     database.close();

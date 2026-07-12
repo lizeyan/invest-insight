@@ -5,9 +5,11 @@ import {
   listCurrentDataQualityIssues,
   listExportDataQualityIssues,
   refreshBaselineData,
+  refreshProductValuations,
   RefreshDataPointJobError,
   scanDataQualityIssues,
-  type BaselineProvider
+  type BaselineProvider,
+  type ProductValuationProvider
 } from '../../src/server/jobs';
 
 let database: AppDatabase | undefined;
@@ -70,6 +72,347 @@ describe('background jobs', () => {
     ]);
     expect(database.jobRuns.list()).toMatchObject([
       { type: 'baseline_data_refresh', status: 'success', generatedRecords: 1, skippedRecords: 1 }
+    ]);
+  });
+
+  it('refreshes current product valuation points for every open holding and writes provider valuations to the ledger', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' });
+    database.accounts.save({ id: 'bank', name: '招商银行', type: 'bank_wealth', baseCurrency: 'CNY' });
+    database.products.save({
+      id: 'stock-001',
+      accountId: 'broker',
+      name: '招商银行',
+      kind: 'stock',
+      currency: 'CNY',
+      status: 'open',
+      code: '600036',
+      market: 'SSE',
+      valuationSource: 'auto',
+      providerSymbol: 'SSE:600036'
+    });
+    database.products.save({
+      id: 'wealth-001',
+      accountId: 'bank',
+      name: '银行理财',
+      kind: 'bank_wealth',
+      currency: 'CNY',
+      status: 'open',
+      code: '103554',
+      market: 'BANK_MANUAL',
+      valuationSource: 'manual'
+    });
+    database.ledgerEvents.save({
+      id: 'open-stock',
+      date: '2026-07-10',
+      type: 'opening_position',
+      accountId: 'broker',
+      productId: 'stock-001',
+      currency: 'CNY',
+      quantity: 100,
+      marketValue: 3000,
+      costBasis: 2800
+    });
+    database.ledgerEvents.save({
+      id: 'open-wealth',
+      date: '2026-07-10',
+      type: 'opening_position',
+      accountId: 'bank',
+      productId: 'wealth-001',
+      currency: 'CNY',
+      quantity: 1000,
+      marketValue: 1200,
+      costBasis: 1000
+    });
+    const provider: ProductValuationProvider = {
+      async fetch(product, date) {
+        return {
+          productId: product.id,
+          date,
+          unitValue: 32.5,
+          currency: product.currency,
+          source: 'fixture-product-provider',
+          providerTimestamp: `${date}T15:00:00.000Z`,
+          fallback: false
+        };
+      }
+    };
+
+    const result = await refreshProductValuations(database, provider, {
+      dates: ['2026-07-12'],
+      now: '2026-07-12T16:00:00.000Z'
+    });
+
+    expect(result).toEqual({ inserted: 2, skipped: 0 });
+    expect(database.productValuationPoints.list('stock-001')).toMatchObject([
+      {
+        id: 'stock-001:2026-07-12',
+        productId: 'stock-001',
+        date: '2026-07-12',
+        unitValue: 32.5,
+        marketValue: 3250,
+        source: 'fixture-product-provider',
+        fallback: false
+      }
+    ]);
+    expect(database.productValuationPoints.list('wealth-001')).toMatchObject([
+      {
+        id: 'wealth-001:2026-07-12',
+        productId: 'wealth-001',
+        date: '2026-07-12',
+        unitValue: 1.2,
+        marketValue: 1200,
+        source: 'manual carry-forward',
+        fallback: true
+      }
+    ]);
+    expect(database.ledgerEvents.listByProduct('stock-001')).toMatchObject([
+      { id: 'open-stock', type: 'opening_position' },
+      {
+        id: 'provider-valuation:stock-001:2026-07-12',
+        type: 'valuation',
+        marketValue: 3250,
+        dataQuality: 'provider_imported',
+        reason: 'fixture-product-provider 自动刷新'
+      }
+    ]);
+    expect(database.ledgerEvents.listByProduct('wealth-001').map((event) => event.id)).toEqual(['open-wealth']);
+    expect(database.jobRuns.list()).toMatchObject([
+      { type: 'product_valuation_refresh', status: 'success', generatedRecords: 2, skippedRecords: 0 }
+    ]);
+  });
+
+  it('skips existing or unanchored product valuation points and avoids same-day provider ledger conflicts', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' });
+    database.products.save({
+      id: 'stock-001',
+      accountId: 'broker',
+      name: '招商银行',
+      kind: 'stock',
+      currency: 'CNY',
+      status: 'open',
+      code: '600036',
+      market: 'SSE',
+      valuationSource: 'auto',
+      providerSymbol: 'SSE:600036'
+    });
+    database.products.save({
+      id: 'unanchored',
+      accountId: 'broker',
+      name: '未建仓产品',
+      kind: 'stock',
+      currency: 'CNY',
+      status: 'open',
+      code: '600519',
+      market: 'SSE',
+      valuationSource: 'auto',
+      providerSymbol: 'SSE:600519'
+    });
+    database.ledgerEvents.save({
+      id: 'open-stock',
+      date: '2026-07-12',
+      type: 'opening_position',
+      accountId: 'broker',
+      productId: 'stock-001',
+      currency: 'CNY',
+      quantity: 100,
+      marketValue: 3000,
+      costBasis: 2800
+    });
+    database.productValuationPoints.save({
+      id: 'stock-001:2026-07-11',
+      productId: 'stock-001',
+      date: '2026-07-11',
+      unitValue: 30,
+      marketValue: 3000,
+      currency: 'CNY',
+      source: 'fixture',
+      providerTimestamp: '2026-07-11T15:00:00.000Z',
+      fallback: false
+    });
+    const provider: ProductValuationProvider = {
+      async fetch(product, date) {
+        return {
+          productId: product.id,
+          date,
+          unitValue: 31,
+          currency: product.currency,
+          source: 'fixture-product-provider',
+          providerTimestamp: `${date}T15:00:00.000Z`,
+          fallback: false
+        };
+      }
+    };
+
+    const result = await refreshProductValuations(database, provider, {
+      dates: ['2026-07-11', '2026-07-12'],
+      now: '2026-07-12T16:00:00.000Z'
+    });
+
+    expect(result).toEqual({ inserted: 1, skipped: 3 });
+    expect(database.productValuationPoints.list()).toHaveLength(2);
+    expect(database.ledgerEvents.listByProduct('stock-001').map((event) => event.id)).toEqual(['open-stock']);
+  });
+
+  it('uses base market value when provider products have no quantity and preserves provider fallback flags', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' });
+    database.products.save({
+      id: 'amount-only-stock',
+      accountId: 'broker',
+      name: '金额产品',
+      kind: 'stock',
+      currency: 'CNY',
+      status: 'open',
+      code: '600036',
+      market: 'SSE',
+      valuationSource: 'auto',
+      providerSymbol: 'SSE:600036'
+    });
+    database.ledgerEvents.save({
+      id: 'open-amount-only',
+      date: '2026-07-10',
+      type: 'opening_position',
+      accountId: 'broker',
+      productId: 'amount-only-stock',
+      currency: 'CNY',
+      marketValue: 888,
+      costBasis: 800
+    });
+    const provider: ProductValuationProvider = {
+      async fetch(product, date) {
+        return {
+          productId: product.id,
+          date,
+          unitValue: 9.99,
+          currency: product.currency,
+          source: 'fallback-provider',
+          providerTimestamp: `${date}T15:00:00.000Z`,
+          fallback: true
+        };
+      }
+    };
+
+    expect(await refreshProductValuations(database, provider, { dates: ['2026-07-12'], now: '2026-07-12T16:00:00.000Z' })).toEqual({ inserted: 1, skipped: 0 });
+    expect(database.productValuationPoints.list('amount-only-stock')).toMatchObject([
+      { unitValue: 9.99, marketValue: 888, fallback: true }
+    ]);
+    expect(database.ledgerEvents.listByProduct('amount-only-stock').map((event) => event.id)).toEqual(['open-amount-only']);
+  });
+
+  it('carries forward manual products without quantity and ignores same-day events from other products', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'broker', name: '华泰证券', type: 'brokerage', baseCurrency: 'CNY' });
+    database.accounts.save({ id: 'bank', name: '招商银行', type: 'bank_wealth', baseCurrency: 'CNY' });
+    database.products.save({
+      id: 'auto-stock',
+      accountId: 'broker',
+      name: '自动股票',
+      kind: 'stock',
+      currency: 'CNY',
+      status: 'open',
+      code: '600036',
+      market: 'SSE',
+      valuationSource: 'auto',
+      providerSymbol: 'SSE:600036'
+    });
+    database.products.save({
+      id: 'manual-wealth',
+      accountId: 'bank',
+      name: '手动理财',
+      kind: 'bank_wealth',
+      currency: 'CNY',
+      status: 'open',
+      market: 'BANK_MANUAL',
+      valuationSource: 'manual'
+    });
+    database.products.save({
+      id: 'manual-reconciled',
+      accountId: 'bank',
+      name: '校准理财',
+      kind: 'bank_wealth',
+      currency: 'CNY',
+      status: 'open',
+      market: 'BANK_MANUAL',
+      valuationSource: 'manual'
+    });
+    database.ledgerEvents.save({
+      id: 'open-auto-stock',
+      date: '2026-07-10',
+      type: 'opening_position',
+      accountId: 'broker',
+      productId: 'auto-stock',
+      currency: 'CNY',
+      quantity: 10,
+      marketValue: 100,
+      costBasis: 90
+    });
+    database.ledgerEvents.save({
+      id: 'open-manual-wealth',
+      date: '2026-07-10',
+      type: 'opening_position',
+      accountId: 'bank',
+      productId: 'manual-wealth',
+      currency: 'CNY',
+      marketValue: 5000,
+      costBasis: 5000
+    });
+    database.ledgerEvents.save({
+      id: 'prior-auto-stock-buy',
+      date: '2026-07-11',
+      type: 'buy',
+      accountId: 'broker',
+      productId: 'auto-stock',
+      currency: 'CNY',
+      amount: 100,
+      quantity: 1
+    });
+    database.ledgerEvents.save({
+      id: 'same-day-other-product-valuation',
+      date: '2026-07-12',
+      type: 'valuation',
+      accountId: 'bank',
+      productId: 'manual-wealth',
+      currency: 'CNY',
+      marketValue: 5000
+    });
+    database.ledgerEvents.save({
+      id: 'reconcile-manual',
+      date: '2026-07-10',
+      type: 'position_reconciliation',
+      accountId: 'bank',
+      productId: 'manual-reconciled',
+      currency: 'CNY',
+      quantity: 50,
+      marketValue: 1250,
+      reason: '对账'
+    });
+    const provider: ProductValuationProvider = {
+      async fetch(product, date) {
+        return {
+          productId: product.id,
+          date,
+          unitValue: 12,
+          currency: product.currency,
+          source: 'fixture-product-provider',
+          providerTimestamp: `${date}T15:00:00.000Z`,
+          fallback: false
+        };
+      }
+    };
+
+    expect(await refreshProductValuations(database, provider, { dates: ['2026-07-12'], now: '2026-07-12T16:00:00.000Z' })).toEqual({ inserted: 3, skipped: 0 });
+    expect(database.productValuationPoints.list('manual-wealth')).toMatchObject([
+      { unitValue: 5000, marketValue: 5000, fallback: true }
+    ]);
+    expect(database.ledgerEvents.listByProduct('auto-stock').map((event) => event.id)).toEqual([
+      'open-auto-stock',
+      'prior-auto-stock-buy',
+      'provider-valuation:auto-stock:2026-07-12'
+    ]);
+    expect(database.productValuationPoints.list('manual-reconciled')).toMatchObject([
+      { unitValue: 25, marketValue: 1250, fallback: true }
     ]);
   });
 

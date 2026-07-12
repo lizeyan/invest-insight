@@ -17,6 +17,7 @@ export type DataQuality =
   | 'opening_cost_known'
   | 'market_value_only'
   | 'manual_estimate'
+  | 'provider_imported'
   | 'reconciled_snapshot';
 
 export interface FxRate {
