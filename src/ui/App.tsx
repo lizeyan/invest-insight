@@ -2855,10 +2855,10 @@ function Overview({
               <small>先导入账户和已持有产品，再登记日常流水</small>
             </div>
           ) : (
-            <div className="heroHeadlineMetric" title="组合总资产、累计收益和 XIRR 均来自本地 SQLite 账本的当前派生状态。">
+            <div className="heroHeadlineMetric" title="组合总资产、建账后收益和 XIRR 均来自本地 SQLite 账本的当前派生状态。">
               <span>组合总资产</span>
               <strong>{formatCny(summary.totalMarketValue)}</strong>
-              <small>累计收益 {formatCny(summary.totalProfit)} · XIRR {formatPercent(summary.xirr ?? 0)}</small>
+              <small>建账后收益 {formatCny(summary.totalProfit)} · XIRR {formatPercent(summary.xirr ?? 0)}</small>
             </div>
           )}
           <div className="headerActions" aria-label="总览主操作">
@@ -2986,18 +2986,18 @@ function Overview({
               </article>
               <article className={summary.totalProfit >= 0 ? 'metricCard heroMetric positive profit' : 'metricCard heroMetric negative profit'}>
                 <MetricGlyph
-                  label="累计收益脉冲图"
-                  title={`累计收益 ${formatCny(summary.totalProfit)}`}
+                  label="建账后收益脉冲图"
+                  title={`建账后收益 ${formatCny(summary.totalProfit)}`}
                   tone={summary.totalProfit >= 0 ? 'positive' : 'negative'}
                   variant="profit"
                 />
-                <span>累计收益</span>
+                <span>建账后收益</span>
                 <strong>{formatCny(summary.totalProfit)}</strong>
               </article>
               <article className={(summary.xirr ?? 0) >= 0 ? 'metricCard heroMetric positive rate' : 'metricCard heroMetric negative rate'}>
                 <MetricGlyph
                   label="XIRR 年化仪表"
-                  title={`XIRR ${formatPercent(summary.xirr ?? 0)}，用于衡量用户真实资金时点下的个人收益。`}
+                  title={`XIRR ${formatPercent(summary.xirr ?? 0)}，用于衡量建账后真实资金时点下的个人收益。`}
                   value={normalizedReturnGauge(summary.xirr ?? 0)}
                   variant="xirr"
                 />

@@ -222,7 +222,7 @@ function completeAccountCashFlowAccountIds(
   return completeAccountIds;
 }
 
-function normalizeOpeningCostsForReturnScope(events: LedgerEvent[], returnScope: ReturnScope): LedgerEvent[] {
+export function normalizeOpeningCostsForReturnScope(events: LedgerEvent[], returnScope: ReturnScope): LedgerEvent[] {
   if (returnScope === 'opening_cost_estimate') {
     return events;
   }

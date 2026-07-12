@@ -57,9 +57,9 @@ describe('local API handler', () => {
     expect(body).toMatchObject({
       baseCurrency: 'CNY',
       totalMarketValue: 97511.36,
-      totalProfit: 9511.36,
+      totalProfit: 0,
       xirr: expect.any(Number),
-      twr: 0.1081,
+      twr: 0,
       onboardingProgress: { confirmedProducts: 1, totalProducts: 2, percent: 50 },
       nextActions: [{ id: 'confirm-sip', label: '确认 1 笔定投' }],
       dataQualityIssues: [{ id: 'missing-cost', message: '缺失成本' }]
@@ -121,6 +121,66 @@ describe('local API handler', () => {
       totalProfit: 100,
       currentMonthProfit: 100,
       currentMonthReturnRate: 0.1
+    });
+  });
+
+  it('does not treat opening-position cost gaps as dated investment returns in portfolio summary', async () => {
+    database = createAppDatabase(':memory:');
+    database.accounts.save({ id: 'fund-account', name: '天天基金', type: 'fund_platform', baseCurrency: 'CNY' });
+    database.products.save({
+      id: 'known-cost-fund',
+      accountId: 'fund-account',
+      name: '有成本但无买入日基金',
+      kind: 'off_exchange_fund',
+      currency: 'CNY',
+      status: 'open'
+    });
+    database.products.save({
+      id: 'market-only-fund',
+      accountId: 'fund-account',
+      name: '只知道市值基金',
+      kind: 'off_exchange_fund',
+      currency: 'CNY',
+      status: 'open'
+    });
+    database.ledgerEvents.save({
+      id: 'open-known-cost-without-purchase-date',
+      date: '2026-06-01',
+      type: 'opening_position',
+      accountId: 'fund-account',
+      productId: 'known-cost-fund',
+      currency: 'CNY',
+      quantity: 100,
+      marketValue: 5000,
+      costBasis: 1000,
+      dataQuality: 'opening_cost_known'
+    });
+    database.ledgerEvents.save({
+      id: 'open-market-value-only',
+      date: '2026-06-01',
+      type: 'opening_position',
+      accountId: 'fund-account',
+      productId: 'market-only-fund',
+      currency: 'CNY',
+      quantity: 100,
+      marketValue: 10000,
+      dataQuality: 'market_value_only'
+    });
+    const api = createApiHandler(database);
+
+    const response = await api(new Request('http://127.0.0.1/api/portfolio/summary?asOfDate=2026-06-18'));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({
+      totalMarketValue: 15000,
+      totalProfit: 0,
+      realizedProfit: 0,
+      unrealizedProfit: 0,
+      currentMonthProfit: 0,
+      currentMonthReturnRate: 0,
+      xirr: 0,
+      twr: 0
     });
   });
 
@@ -407,7 +467,7 @@ describe('local API handler', () => {
     await expect(archivedRecurringPlan.json()).resolves.toEqual({ error: 'invalid_recurring_plan', field: 'productId' });
   });
 
-  it('uses saved revisions when calculating portfolio summary', async () => {
+  it('uses saved revisions for portfolio market value without treating opening cost revisions as returns', async () => {
     database = seededDatabase();
     const api = createApiHandler(database);
 
@@ -416,7 +476,7 @@ describe('local API handler', () => {
         id: 'revision-open-fund-cost',
         reason: '期初成本录错',
         revisedAt: '2026-06-19T10:00:00.000Z',
-        replacement: { costBasis: 90000 }
+        replacement: { marketValue: 98000, costBasis: 90000 }
       })
     );
 
@@ -425,10 +485,10 @@ describe('local API handler', () => {
 
     expect(response.status).toBe(200);
     expect(body).toMatchObject({
-      totalMarketValue: 97511.36,
-      totalProfit: 7511.36,
-      unrealizedProfit: 7511.36,
-      twr: 0.0835
+      totalMarketValue: 98000,
+      totalProfit: 0,
+      unrealizedProfit: 0,
+      twr: 0
     });
   });
 
@@ -2090,8 +2150,8 @@ describe('local API handler', () => {
     expect(response.status).toBe(200);
     expect(body).toMatchObject({
       totalMarketValue: 1000,
-      totalProfit: 100,
-      xirr: 0.3108
+      totalProfit: 0,
+      xirr: 0
     });
   });
 
@@ -2346,7 +2406,7 @@ describe('local API handler', () => {
     expect(response.status).toBe(200);
     expect(body).toMatchObject({
       totalMarketValue: 105431.36,
-      totalProfit: 10331.36,
+      totalProfit: 820,
       usedFallbackFx: false
     });
   });
@@ -2381,7 +2441,7 @@ describe('local API handler', () => {
     expect(response.status).toBe(200);
     expect(body).toMatchObject({
       totalMarketValue: 97511.36,
-      totalProfit: 9511.36,
+      totalProfit: 0,
       usedFallbackFx: true,
       dataQualityIssues: [
         { id: 'missing-cost' },
@@ -4670,7 +4730,7 @@ describe('local API handler', () => {
 
     await expect(summaryResponse.json()).resolves.toMatchObject({
       totalMarketValue: 100000,
-      totalProfit: 12000
+      totalProfit: 2488.64
     });
     await expect(rankingResponse.json()).resolves.toMatchObject({
       period: { label: '今年年初至今', endDate: '2026-06-19' },
@@ -4699,7 +4759,7 @@ describe('local API handler', () => {
 
     await expect(summaryResponse.json()).resolves.toMatchObject({
       totalMarketValue: 100000,
-      totalProfit: 12000
+      totalProfit: 2488.64
     });
     await expect(readinessResponse.json()).resolves.toMatchObject({ date: '2026-06-20' });
   });

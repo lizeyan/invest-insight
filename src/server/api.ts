@@ -1,6 +1,6 @@
 import { applyRevisions, calculatePortfolioSummary, calculateProductState } from '../shared/ledger';
 import type { DataQuality, FeeRule, LedgerEvent, Revision } from '../shared/ledger';
-import { createAnalyticsSnapshot, type AnalyticsPeriod, type RankingSortBy, type ReturnScope, type SortDirection } from './analytics';
+import { createAnalyticsSnapshot, normalizeOpeningCostsForReturnScope, type AnalyticsPeriod, type RankingSortBy, type ReturnScope, type SortDirection } from './analytics';
 import type { AccountRecord, AccountType, AppDatabase, BaselineDataPointRecord, ProductKind, ProductMarket, ProductRecord, ProductStatus, ValuationSource } from './database';
 import { createBackupSnapshot, restoreBackupSnapshot } from './backups';
 import { createAnalysisSnapshot, createPdfReport } from './export';
@@ -46,8 +46,9 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
         events,
         asOfDate
       });
-      const summary = calculatePortfolioSummary(events, fxRates, asOfDate, { cashProductIds: cashProductIdsFromProducts(products) });
-      const fallbackReturn = calculatePortfolioFallbackReturn(events, summary, asOfDate, fxRates);
+      const returnEvents = normalizeOpeningCostsForReturnScope(events, 'post_onboarding');
+      const summary = calculatePortfolioSummary(returnEvents, fxRates, asOfDate, { cashProductIds: cashProductIdsFromProducts(products) });
+      const fallbackReturn = calculatePortfolioFallbackReturn(returnEvents, summary, asOfDate, fxRates);
       const cashProductIds = cashProductIdsFromProducts(products);
       const currentMonth = createAnalyticsSnapshot(database, {
         period: 'month',
@@ -74,8 +75,8 @@ export function createApiHandler(database: AppDatabase, options: ApiOptions = {}
         realizedProfit: summary.realizedProfit,
         unrealizedProfit: summary.unrealizedProfit,
         usedFallbackFx: summary.usedFallbackFx,
-        xirr: calculatePortfolioXirr(events, summary.marketValue, asOfDate, fallbackReturn, fxRates, { cashProductIds }),
-        twr: calculatePortfolioTwr(events, asOfDate, fallbackReturn, fxRates, { cashProductIds }),
+        xirr: calculatePortfolioXirr(returnEvents, summary.marketValue, asOfDate, fallbackReturn, fxRates, { cashProductIds }),
+        twr: calculatePortfolioTwr(returnEvents, asOfDate, fallbackReturn, fxRates, { cashProductIds }),
         onboardingProgress: {
           confirmedProducts,
           totalProducts,
