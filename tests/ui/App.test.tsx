@@ -39,7 +39,7 @@ describe('App shell', () => {
     expect(screen.getByLabelText('核心组合指标')).toBeInTheDocument();
     expect(screen.getByLabelText('总览主操作')).toBeInTheDocument();
     expect(screen.getByText('组合总资产')).toBeInTheDocument();
-    expect(screen.getByTitle('组合总资产、累计收益和 XIRR 均来自本地 SQLite 账本的当前派生状态。')).toHaveClass('heroHeadlineMetric');
+    expect(screen.getByTitle('组合总资产、建账后收益和 XIRR 均来自本地 SQLite 账本的当前派生状态。')).toHaveClass('heroHeadlineMetric');
     expect(screen.getByRole('button', { name: '导入持仓' })).toHaveClass('primaryAction', 'heroAction');
     expect(screen.getByRole('button', { name: '打开任务中心' })).toHaveClass('secondaryAction', 'heroAction');
     expect(screen.getByText('总资产').closest('article')).toHaveClass('heroMetric', 'total');
@@ -137,7 +137,7 @@ describe('App shell', () => {
 
     expect(await screen.findByLabelText('总资产趋势微图')).toHaveClass('metricGlyph', 'assetGlyph');
     expect(screen.getByLabelText('账户现金流动性环')).toHaveClass('metricGlyph', 'cashGlyph');
-    expect(screen.getByLabelText('累计收益脉冲图')).toHaveClass('metricGlyph', 'profitGlyph');
+    expect(screen.getByLabelText('建账后收益脉冲图')).toHaveClass('metricGlyph', 'profitGlyph');
     expect(screen.getByLabelText('XIRR 年化仪表')).toHaveClass('metricGlyph', 'xirrGlyph');
     expect(screen.getByLabelText('TWR 对比仪表')).toHaveClass('metricGlyph', 'twrGlyph');
     expect(screen.queryByLabelText('总资产柱状图')).not.toBeInTheDocument();
@@ -334,7 +334,7 @@ describe('App shell', () => {
     expect(await screen.findByText('¥-120.00')).toBeInTheDocument();
     expect(screen.getByText('-3.00%')).toBeInTheDocument();
     expect(screen.getByText('-2.00%')).toBeInTheDocument();
-    expect(screen.getByLabelText('累计收益脉冲图')).toHaveClass('negative');
+    expect(screen.getByLabelText('建账后收益脉冲图')).toHaveClass('negative');
   });
 
   it('defaults missing dashboard XIRR and TWR to zero for populated portfolios', async () => {
